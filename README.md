@@ -1,35 +1,20 @@
-# html2openxml: Java HTML to OpenXML converter
+# html2openxml
 
-**html2openxml** is a Java library that converts HTML content to OpenXML format (Microsoft Word `.docx` format), supporting common HTML elements like paragraphs, bold, italic, underline, tables, and more. Built using [docx4j](https://www.docx4java.org/) and [Jsoup](https://jsoup.org/), you can try a live demo of this library at https://html2openxml-demo.herokuapp.com/.
+Convert HTML to editable Word documents (`.docx`) in Java. In Word, you can navigate by
+heading, renumber lists, follow links and edit table cells.
+
+[Try the live demo](https://html2openxml-demo.herokuapp.com/) to edit sample HTML and download the DOCX.
 
 [![Maven Central](https://img.shields.io/maven-central/v/com.denisfesenko/html2openxml)](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml)
 [![CI](https://github.com/dnfesenk/html2openxml/actions/workflows/ci.yml/badge.svg)](https://github.com/dnfesenk/html2openxml/actions/workflows/ci.yml)
 
-## Table of Contents
-- [Installation](#installation)
-- [Continuous Integration](#continuous-integration)
-- [Usage](#usage)
-- [Inline CSS](#inline-css)
-- [Attribute Validation](#attribute-validation)
-- [Supported HTML Elements](#supported-html-elements)
-- [Images](#images)
-- [Custom Tag Handlers](#custom-tag-handlers)
-- [Publishing](#publishing)
-- [Limitations](#limitations)
-- [License](#license)
-
 ## Installation
 
-Requires **Java 11 or later at runtime**. Building and running tests requires **JDK 17 or later**.
-The library targets Java 11 bytecode; JUnit 6 tests target Java 17. Newer JDKs, including Java 25, are supported.
+The library runs on **Java 11 or later** and is available from
+[Maven Central](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml).
 
-Build and test with Maven:
+For **Maven**, add this dependency inside `<dependencies>` in `pom.xml`.
 
-```sh
-mvn clean test
-```
-
-Add the following dependency to your `pom.xml`:
 ```xml
 <dependency>
   <groupId>com.denisfesenko</groupId>
@@ -37,46 +22,24 @@ Add the following dependency to your `pom.xml`:
   <version>2.3.0</version>
 </dependency>
 ```
-Or if you're using Gradle, add this to your `build.gradle`:
+
+For **Gradle** (Groovy), add the dependency to `build.gradle`.
+
 ```groovy
-implementation 'com.denisfesenko:html2openxml:2.3.0'
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'com.denisfesenko:html2openxml:2.3.0'
+}
 ```
-
-See [CHANGELOG.md](CHANGELOG.md) for fixes and compatibility notes.
-
-## Continuous Integration
-
-[GitHub Actions](https://github.com/dnfesenk/html2openxml/actions/workflows/ci.yml) runs on pull
-requests, pushes to `main`, release tags and manual dispatch. Every matrix entry runs
-`mvn clean verify`, builds the runtime dependency classpath, then compiles the actual README Usage
-example with `javac --release 11`, runs it against the packaged JAR and checks its DOCX output.
-The smoke check also verifies every library class has a bytecode major version no greater than 55.
-
-| Runtime smoke check | Build and JUnit suite |
-| --- | --- |
-| Java 11 | JDK 17, `mvn verify -DskipTests` |
-| Java 17 | JDK 17 |
-| Java 25 | JDK 25 |
-
-[JUnit 6 requires Java 17+](https://junit.org/), so the Java 11 matrix entry builds on JDK 17
-with `-DskipTests` before switching to an actual JDK 11 for compilation and execution of the
-README example. The Java 17 and Java 25 entries each run the full suite; it is not repeated in
-the Java 11 job. CI uses no release profile or publication secrets.
-
-Run the same smoke check locally with the desired runtime in `JAVA_HOME`:
-
-```sh
-mvn --batch-mode --no-transfer-progress clean verify \
-  org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath \
-  -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt
-python3 scripts/readme_smoke.py
-```
-
-The Maven command requires JDK 17+; for the Java 11 runtime check, switch `JAVA_HOME` to JDK 11
-only before running the Python script. Python 3 and a full JDK (including `javac`) are required.
 
 ## Usage
-Here's a simple example of how to use **html2openxml** to convert HTML to a `.docx` file:
+
+Save this example as `src/main/java/Main.java` in your project and run `Main` from your IDE.
+It converts the HTML paragraph `<p>Hello, world!</p>` into a Word document.
+
 ```java
 import com.denisfesenko.converter.HtmlToOpenXMLConverter;
 import org.docx4j.openpackaging.exceptions.Docx4JException;
@@ -100,10 +63,27 @@ public class Main {
 }
 ```
 
+Open `output.docx` in the program's working directory. It contains one editable paragraph
+that reads **Hello, world!**
+
+## Table of Contents
+
+- [Installation](#installation)
+- [Usage](#usage)
+- [Inline CSS](#inline-css)
+- [Attribute Validation](#attribute-validation)
+- [Supported HTML Elements](#supported-html-elements)
+- [Images](#images)
+- [Custom Tag Handlers](#custom-tag-handlers)
+- [Limitations](#limitations)
+- [Compatibility notes and release history](CHANGELOG.md)
+- [Contributing](#contributing)
+- [License](#license)
+
 ## Inline CSS
 
-**Since 2.1.0**, inline text styles can be used directly, including
-markup commonly produced by rich text editors:
+The converter has supported inline styles from rich text editors since 2.1.0.
+This HTML produces a centered paragraph in 12-point purple text with “emphasis” in bold italics.
 
 ```html
 <p style="text-align:center;color:rebeccapurple;font-size:12pt">
@@ -126,10 +106,11 @@ legacy attributes or semantic formatting. For example, `<b style="font-weight:no
 while a nested `<b>` inside an element with `font-weight:normal` is bold. Paragraph alignment also
 inherits from styled block ancestors; an explicit paragraph `align` overrides inherited alignment,
 and a valid `text-align` on that paragraph overrides `align`. Bare text in block elements and
-cells also inherits alignment, without requiring a `<p>` wrapper:
+cells also inherits alignment without a `<p>` wrapper. This example centers the text in
+the table cell and right-aligns the text in the `<div>`.
 
 ```html
-<td style="text-align:center">Centered cell text</td>
+<table><tr><td style="text-align:center">Centered cell text</td></tr></table>
 <div style="text-align:right">Right-aligned text</div>
 ```
 
@@ -155,7 +136,8 @@ var converter = new HtmlToOpenXMLConverter(); // lenient by default
 var document = converter.convert("<p align='middle'>Text is preserved</p>");
 ```
 
-To retain the validation behavior of 2.0.x, enable strict validation explicitly:
+To retain the validation behavior of 2.0.x, enable strict validation. Converting the same
+`align='middle'` paragraph then throws `IllegalArgumentException`.
 
 ```java
 var converter = new HtmlToOpenXMLConverter(true); // strictValidation
@@ -253,7 +235,9 @@ Colors in `<font color>`, `<span style="background-color: ...">` and table cells
 Unsupported colors are ignored, preserving inherited formatting.
 
 ## Images
-Since 2.0.0, the library supports inline images from Base64 data URIs, including images in table cells:
+
+Since 2.0.0, the library supports inline images from Base64 data URIs, including images in table cells.
+Replace `...` with the Base64 data for a PNG to insert a 200-pixel-wide image between “Before” and “after”.
 
 ```html
 <p>Before <img src="data:image/png;base64,..." width="200" alt="Chart"> after</p>
@@ -318,34 +302,24 @@ Legacy repeatable handlers run once per text node, including when the same handl
 Handlers that need inherited properties can override `handleTag(Node, List<Node>, WordprocessingMLPackage)`;
 the source elements are provided from outermost to innermost.
 
-Now, when the converter encounters an element with the tag name `<custom-tag>`, it will call the `handleTag` method of your `customTagHandler` instance.
-
-## Publishing
-
-Releases use the [Sonatype Central Portal Maven plugin](https://central.sonatype.org/publish/publish-portal-maven/)
-through the `release` profile. Configure your Portal token in Maven `settings.xml` under server ID `central`
-and a GPG signing key locally. Credentials are not stored in this repository.
-
-```xml
-<server>
-  <id>central</id>
-  <username>${env.CENTRAL_TOKEN_USERNAME}</username>
-  <password>${env.CENTRAL_TOKEN_PASSWORD}</password>
-</server>
-```
-
-Build a local bundle without signing or uploading:
-
-```sh
-mvn -Prelease deploy -Dcentral.skipUpload=true -Dgpg.skip=true
-```
-
-For a signed deployment, run `mvn -Prelease deploy`. This uploads for validation;
-`autoPublish` is disabled, so publication must be completed in the Central Portal.
-Normal `mvn verify` builds require neither publishing credentials nor a GPG key.
+For example, converting `<custom-tag>Hello</custom-tag>` calls `customTagHandler.handleTag`
+once for the text node `Hello`.
 
 ## Limitations
-This library is designed to handle a subset of HTML elements and does not provide support for all HTML5 tags and attributes. It supports the inline style properties described above, rather than a complete CSS layout engine. If you need more advanced conversion features, you may need to consider other options or extend this library with custom tag handlers.
+
+The converter uses [jsoup](https://jsoup.org/) to parse HTML and [docx4j](https://www.docx4java.org/)
+to create Word documents. It supports a [subset of HTML](#supported-html-elements) and
+[inline CSS](#inline-css). External stylesheets and browser page layout are unsupported.
+[Images](#images) must be embedded as Base64 data URIs. Remote URLs and local paths fall back to alt text.
+
+Before upgrading, check the [compatibility notes](CHANGELOG.md) for changes to conversion behavior.
+
+## Contributing
+
+Use **JDK 17 or later** to build from source and run the tests. See the contributor guide
+for [local checks and continuous integration](CONTRIBUTING.md#continuous-integration)
+and [publishing releases](CONTRIBUTING.md#publishing).
 
 ## License
-**html2openxml** is released under the MIT License. See the LICENSE file for more details.
+
+html2openxml is released under the [MIT License](LICENSE).
