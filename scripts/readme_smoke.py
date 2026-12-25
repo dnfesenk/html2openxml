@@ -11,34 +11,70 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
+def section(readme, heading):
+    pattern = rf"^## {re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)"
+    match = re.search(pattern, readme, re.MULTILINE | re.DOTALL)
+    if not match:
+        raise RuntimeError(f"README {heading} section not found")
+    return match.group(1)
+
+
+def blocks(content, language):
+    pattern = rf"^```{language}[ \t]*\n(.*?)^```[ \t]*$"
+    return re.findall(pattern, content, re.MULTILINE | re.DOTALL)
+
+
+def check_installation(readme, changelog, group, artifact, version):
+    installation = section(readme, "Installation")
+    releases = re.findall(r"^## (\d+\.\d+\.\d+)(?=\s|$)", changelog, re.MULTILINE)
+    if not releases:
+        raise RuntimeError("CHANGELOG.md needs a stable release heading")
+    # Development builds keep pointing readers at the latest stable release.
+    if re.fullmatch(r"\d+\.\d+\.\d+", version) and version != releases[0]:
+        raise RuntimeError(f"Expected latest CHANGELOG.md release to be {version}")
+    expected = (group, artifact, releases[0])
+    dependencies = blocks(installation, "xml")
+    if len(dependencies) != 1:
+        raise RuntimeError("Expected one Maven dependency block under Installation")
+    xml = ET.fromstring(dependencies[0])
+    if xml.tag != "dependency" or xml.findall(".//dependency"):
+        raise RuntimeError("Expected a single Maven dependency")
+    for key, value in zip(("groupId", "artifactId", "version"), expected):
+        if [node.text for node in xml.findall(key)] != [value]:
+            raise RuntimeError(f"Expected Maven {key} {value} in README")
+
+    coordinate = ":".join(expected)
+    for language, expected_line in (
+        ("groovy", f"implementation '{coordinate}'"),
+        ("kotlin", f'implementation("{coordinate}")'),
+    ):
+        declarations = [
+            line.strip()
+            for block in blocks(installation, language)
+            for line in block.splitlines()
+            if line.strip().startswith("implementation")
+        ]
+        if declarations != [expected_line]:
+            raise RuntimeError(f"Expected one {language} declaration: {expected_line}")
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     readme = (root / "README.md").read_text(encoding="utf-8")
-    usage = re.search(r"^## Usage\s*\n(.*?)(?=^## |\Z)", readme, re.MULTILINE | re.DOTALL)
-    if usage is None:
-        raise RuntimeError("README Usage section not found")
-    example = re.search(r"^```java\s*\n(.*?)^```", usage.group(1), re.MULTILINE | re.DOTALL)
-    if example is None:
+    examples = blocks(section(readme, "Usage"), "java")
+    if not examples:
         raise RuntimeError("README Usage Java example not found")
 
-    ns = {"m": "http://maven.apache.org/POM/4.0.0"}
     pom = ET.parse(root / "pom.xml").getroot()
-    artifact = pom.findtext("m:artifactId", namespaces=ns)
-    version = pom.findtext("m:version", namespaces=ns)
-    if not version.endswith("-SNAPSHOT"):
-        group = pom.findtext("m:groupId", namespaces=ns)
-        installation = readme.partition("## Installation\n")[2].partition("## Usage\n")[0]
-        dependency = re.search(r"^```xml\n(.*?)^```", installation, re.MULTILINE | re.DOTALL)
-        if not dependency:
-            raise RuntimeError("README Maven dependency not found")
-        xml = ET.fromstring(dependency.group(1))
-        coordinates = (group, artifact, version)
-        if tuple(xml.findtext(key) for key in ("groupId", "artifactId", "version")) != coordinates:
-            raise RuntimeError("README Maven dependency differs from pom.xml")
-        for language in ("groovy", "kotlin"):
-            block = installation.partition(f"```{language}\n")[2].partition("```")[0]
-            if ":".join(coordinates) not in re.findall(r"""['"]([^'"]+)['"]""", block):
-                raise RuntimeError(f"README {language} dependency differs from pom.xml")
+    coordinates = []
+    for key in ("groupId", "artifactId", "version"):
+        value = pom.findtext(f"{{http://maven.apache.org/POM/4.0.0}}{key}", "").strip()
+        if not value:
+            raise RuntimeError(f"Expected an explicit project {key} in pom.xml")
+        coordinates.append(value)
+    group, artifact, version = coordinates
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    check_installation(readme, changelog, group, artifact, version)
 
     jar = root / "target" / f"{artifact}-{version}.jar"
     classpath_file = root / "target" / "runtime-classpath.txt"
@@ -64,7 +100,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="html2openxml-readme-") as work:
         work_dir = Path(work)
         source = work_dir / "Main.java"
-        source.write_text(example.group(1), encoding="utf-8")
+        source.write_text(examples[0], encoding="utf-8")
         subprocess.run([javac, "--release", "11", "-encoding", "UTF-8", "-cp", classpath,
                         "-d", work, str(source)], check=True)
         subprocess.run([java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath)),
@@ -73,6 +109,7 @@ def main():
         with zipfile.ZipFile(work_dir / "output.docx") as archive:
             document = ET.fromstring(archive.read("word/document.xml"))
         word_ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        # Usage promises one editable paragraph, including no extra blank paragraphs.
         paragraphs = document.findall(".//w:p", word_ns)
         if len(paragraphs) != 1:
             raise RuntimeError(f"Expected one DOCX paragraph, found {len(paragraphs)}")

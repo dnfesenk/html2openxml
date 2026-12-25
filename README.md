@@ -28,7 +28,7 @@ to create Word documents.
 The library runs on **Java 11 or later** and is available from
 [Maven Central](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml).
 
-Before upgrading, check the [compatibility notes](CHANGELOG.md) for changes to conversion behavior.
+<!-- CI checks the xml, groovy, and kotlin dependency blocks under ## Installation. -->
 
 For **Maven**, add this dependency to the project's top-level `<dependencies>` in `pom.xml`.
 An entry in `<dependencyManagement>` alone does not add the library to the classpath.
@@ -63,12 +63,14 @@ dependencies {
 }
 ```
 
+Before upgrading, check the [compatibility notes](CHANGELOG.md) for changes to conversion behavior.
+
 ## Usage
 
-Use a fresh Java project without `module-info.java` because `Main` uses the unnamed package.
-Save the example as `src/main/java/Main.java`. Run `Main` from your IDE or, in a Maven
-project configured for Java 11 or later, run `mvn compile exec:java -Dexec.mainClass=Main`.
-It converts the HTML paragraph `<p>Hello, world!</p>` into a Word document.
+This example converts the HTML paragraph `<p>Hello, world!</p>` into a Word document.
+Save it as `src/main/java/Main.java` in a fresh project without `module-info.java`,
+because `Main` is in the unnamed (default) package. The library JAR has no module
+descriptor. On the module path, its automatic module name is `html2openxml`.
 
 <!-- CI compiles and runs the first Java block under the exact heading ## Usage. -->
 ```java
@@ -94,11 +96,18 @@ public class Main {
 }
 ```
 
+Run `Main` from your IDE or use the command for your build tool with Java 11 or later.
+
+- **Maven** — Run `mvn compile exec:java -Dexec.mainClass=Main`.
+- **Gradle** — Apply the `application` plugin in the `plugins` block and run `gradle run`.
+  Set the entry point with `application { mainClass = 'Main' }` in Groovy or
+  `application { mainClass.set("Main") }` in Kotlin DSL.
+
 On success, the program saves `output.docx` to its working directory. Open it to see one
 editable paragraph that reads **Hello, world!**
 
-The example catches `Docx4JException` and prints a stack trace, so it can exit successfully
-even if conversion or saving fails. For automation, let the exception propagate from `main`.
+The example catches `Docx4JException` and prints a stack trace, so the process can exit
+with status 0 even if conversion or saving fails. For automation, let the exception propagate from `main`.
 
 ## Inline CSS
 
@@ -148,10 +157,13 @@ not supported. Pixel/point sizes are rounded to Word half-points and capped at 3
 
 ## Attribute Validation
 
-The following fragments assume the imports from [Usage](#usage) and a method that declares
-`throws Docx4JException` to cover `InvalidFormatException`.
+The remaining Java fragments use the imports from [Usage](#usage) and assume a method
+that declares `throws Docx4JException`, which covers `InvalidFormatException`.
+The handler examples also use `java.util.Map`. For images, import
+`com.denisfesenko.handler.ImageHandler`. For custom tags, import
+`com.denisfesenko.core.TagHandler` and `org.jsoup.nodes.Node`.
 
-**Since 2.1.0**, the default converter ignores unknown paragraph
+Since 2.1.0, the default converter ignores unknown paragraph
 `align` and cell `merge` values while preserving their text and other supported formatting:
 
 ```java
@@ -272,7 +284,8 @@ When one dimension is omitted, the aspect ratio is preserved. Without dimensions
 is used at 96 DPI. Images wider than the writable page area are scaled down proportionally.
 The `alt` attribute is stored as the image description.
 
-Remote URLs, local file paths and other image formats are not loaded; their `alt` text is inserted instead.
+Images referenced by remote URLs or local paths and images in unsupported formats are
+replaced with their `alt` text. If `alt` is absent, no replacement text is inserted.
 Malformed Base64, unrecognized image bytes or a MIME type that disagrees with the image data cause
 `IllegalArgumentException`. Failures while embedding a valid image retain their runtime exception,
 or are wrapped in `IllegalStateException` for checked docx4j exceptions.
@@ -331,10 +344,11 @@ the source elements are provided from outermost to innermost.
 ## Limitations
 
 The converter supports a [subset of HTML](#supported-html-elements) and
-[inline CSS](#inline-css). External stylesheets and browser page layout are unsupported.
-[Images](#images) must be embedded as Base64 data URIs. Images from remote URLs,
-local paths, or unsupported formats are replaced with their `alt` text. If `alt` is absent,
-no replacement text is inserted.
+[inline CSS](#inline-css). External stylesheets and browser layout features such as
+CSS positioning and flexbox are unsupported.
+
+[Images](#images) must be embedded as Base64 data URIs. For supported formats,
+malformed Base64, mismatched image data, and oversized inputs raise `IllegalArgumentException`.
 
 Use [custom tag handlers](#custom-tag-handlers) to add support for custom markup.
 
