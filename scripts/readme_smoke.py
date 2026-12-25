@@ -2,7 +2,8 @@
 """Verify installation coordinates, Java 11 bytecode, the Usage example and DOCX output."""
 
 import os
-from datetime import datetime
+import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import subprocess
@@ -25,8 +26,15 @@ def markdown_blocks(text):
                 lines.append(line)
             continue
 
+        # Only block comments may span lines. Inline code can contain literal <!--.
+        while comment or line.lstrip().startswith("<!--"):
+            if not comment:
+                line = line.lstrip()[4:]
+            _, end, line = line.partition("-->")
+            comment = not end
+            if comment:
+                break
         if comment:
-            comment = "-->" not in line
             continue
         opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line)
         if opening and not (opening[1][0] == "`" and "`" in opening[2]):
@@ -35,13 +43,9 @@ def markdown_blocks(text):
             language = words[0] if words else ""
             lines = []
             continue
-        line = re.sub(r"<!--.*?-->", "", line)
-        if "<!--" in line:
-            comment = True
-            line = line.partition("<!--")[0]
         heading = re.match(r"^ {0,3}(##?)\s+(.+)", line.rstrip())
         if heading:
-            yield "heading", heading[1], heading[2]
+            yield "heading", heading[1], re.sub(r"\s+#+$", "", heading[2])
     if fence:
         raise RuntimeError("Unclosed code fence")
     if comment:
@@ -67,34 +71,46 @@ def release_version(changelog, version):
     pattern = (r"(?:\[v?(\d+\.\d+\.\d+)\]|v?(\d+\.\d+\.\d+))"
                r" +[—-] +(Unreleased|\d{4}-\d{2}-\d{2})")
     releases = []
+    previous = None
+    today = datetime.now(timezone.utc).date()
     for kind, level, title in markdown_blocks(changelog):
-        if kind != "heading" or level != "##" or not re.match(r"\[?v?\d", title):
+        if kind != "heading" or level != "##" or title in ("Unreleased", "[Unreleased]"):
             continue
         match = re.fullmatch(pattern, title)
         if not match:
             raise RuntimeError(f"Invalid changelog heading: {title}")
         linked, plain, date = match.groups()
+        label = linked or plain
+        number = tuple(map(int, label.split(".")))
+        if label != ".".join(map(str, number)):
+            raise RuntimeError(f"Leading zero in changelog version {label}")
+        if previous is not None and number >= previous:
+            raise RuntimeError(f"Expected unique descending changelog versions at {label}")
+        previous = number
         if date == "Unreleased":
             continue
         try:
-            datetime.strptime(date, "%Y-%m-%d")
+            tagged = datetime.strptime(date, "%Y-%m-%d").date()
         except ValueError as error:
             raise RuntimeError(f"Invalid changelog date {date}") from error
-        releases.append(linked or plain)
+        if tagged > today:
+            raise RuntimeError(f"Future changelog date {date}")
+        releases.append(number)
     if not releases:
         raise RuntimeError("CHANGELOG.md needs a dated release heading")
 
-    def numbers(value):
-        return tuple(map(int, value.split(".")))
-
-    latest = max(releases, key=numbers)
-    snapshot = re.fullmatch(r"(\d+\.\d+\.\d+)-SNAPSHOT", version)
-    if snapshot:
-        if numbers(snapshot[1]) <= numbers(latest):
-            raise RuntimeError(f"Snapshot {version} must be newer than {latest}")
-    elif version != latest:
-        raise RuntimeError(f"Expected POM version {version} to match dated release {latest}")
-    return latest
+    pom = re.fullmatch(r"((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2})(-SNAPSHOT)?", version)
+    if not pom:
+        raise RuntimeError(f"Expected POM version X.Y.Z or X.Y.Z-SNAPSHOT, got {version}")
+    current = tuple(map(int, pom[1].split(".")))
+    # A maintenance branch can contain changelog entries from newer release lines.
+    latest = next((v for v in releases if v[:2] == current[:2]), releases[0])
+    if pom[2]:
+        if current <= latest:
+            raise RuntimeError(f"Snapshot {version} must follow the last release in its line")
+    elif current != latest:
+        raise RuntimeError(f"Expected POM version {version} to match a dated release")
+    return ".".join(map(str, latest))
 
 
 def check_installation(readme, changelog, group, artifact, version):
@@ -110,6 +126,8 @@ def check_installation(readme, changelog, group, artifact, version):
     expected = {"groupId": group, "artifactId": artifact, "version": release}
     if xml.tag != "dependency" or sorted(child.tag for child in xml) != sorted(expected):
         raise RuntimeError("Expected only groupId, artifactId and version in Maven dependency")
+    if xml.attrib or any(child.attrib for child in xml):
+        raise RuntimeError("Unexpected Maven dependency attributes")
     if (xml.text or "").strip() or any((node.tail or "").strip() for node in xml):
         raise RuntimeError("Unexpected text in Maven dependency")
     for child in xml:
@@ -133,8 +151,10 @@ def check_bytecode(jar, require_classes=False):
     count = 0
     with zipfile.ZipFile(jar) as archive:
         for name in archive.namelist():
-            if (not name.endswith(".class") or name.startswith("META-INF/versions/")
-                    or name == "module-info.class"):
+            if not name.endswith(".class") or name.split("/")[-1] == "module-info.class":
+                continue
+            override = re.match(r"META-INF/versions/(\d+)/", name)
+            if override and int(override[1]) > 11:
                 continue
             with archive.open(name) as entry:
                 header = entry.read(8)
@@ -143,17 +163,25 @@ def check_bytecode(jar, require_classes=False):
             major = int.from_bytes(header[6:], "big")
             if major > 55:
                 raise RuntimeError(f"{jar}: {name} requires newer Java (major={major})")
-            count += 1
+            if not override:
+                count += 1
     if require_classes and not count:
         raise RuntimeError(f"No base classes in {jar}")
 
 
 def check_docx(path):
+    if isinstance(path, Path) and not path.is_file():
+        raise RuntimeError(f"README example did not create {path}")
     with zipfile.ZipFile(path) as archive:
         document = ET.fromstring(archive.read("word/document.xml"))
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    body = document.find("w:body", ns)
+    tags = [node.tag for node in body] if body is not None else []
+    prefix = "{" + ns["w"] + "}"
+    if tags not in ([prefix + "p"], [prefix + "p", prefix + "sectPr"]):
+        raise RuntimeError("Expected a single top-level DOCX paragraph and optional section properties")
     paragraphs = document.findall("w:body/w:p", ns)
-    if len(paragraphs) != 1 or len(document.findall(".//w:p", ns)) != 1:
+    if len(document.findall(".//w:p", ns)) != 1:
         raise RuntimeError("Expected a single top-level DOCX paragraph")
     text = "".join(node.text or "" for node in paragraphs[0].findall(".//w:t", ns))
     if text != "Hello, world!":
@@ -170,9 +198,7 @@ def check_java(tool):
         raise RuntimeError(f"Expected Java {expected} for {tool}")
 
 
-def main():
-    root = Path(__file__).resolve().parent.parent
-    readme = (root / "README.md").read_text(encoding="utf-8")
+def usage_source(readme):
     examples = [code for lang, code in fenced_blocks(readme, "Usage") if lang == "java"]
     if not examples:
         raise RuntimeError("README Usage Java example not found")
@@ -181,6 +207,21 @@ def main():
             r"(?m)^\s*public\s+class\s+Main\b", examples[0]):
         raise RuntimeError("Usage must define public class Main in the default package")
 
+    return examples[0]
+
+
+def build_paths(root, pom, artifact, version):
+    build = pom.findtext("{*}build/{*}directory", "target")
+    name = pom.findtext("{*}build/{*}finalName", f"{artifact}-{version}")
+    if "${" in build or "${" in name:
+        raise RuntimeError("Use literal Maven build directory and finalName for the smoke check")
+    return root / build / f"{name}.jar", root / build / "runtime-classpath.txt"
+
+
+def main():
+    root = Path(__file__).resolve().parent.parent
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    example = usage_source(readme)
     pom = ET.parse(root / "pom.xml").getroot()
     coordinates = []
     for key in ("groupId", "artifactId", "version"):
@@ -192,16 +233,11 @@ def main():
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     check_installation(readme, changelog, group, artifact, version)
 
-    build = pom.findtext("{*}build/{*}directory", "target")
-    name = pom.findtext("{*}build/{*}finalName", f"{artifact}-{version}")
-    jar = root / build / f"{name}.jar"
-    classpath_file = root / "target" / "runtime-classpath.txt"
+    jar, classpath_file = build_paths(root, pom, artifact, version)
     if not classpath_file.is_file():
         raise RuntimeError(f"Generate the runtime classpath at {classpath_file}")
     entries = classpath_file.read_text(encoding="utf-8").strip().split(os.pathsep)
     dependencies = [Path(item).resolve() for item in entries if item.strip()]
-    if not dependencies:
-        raise RuntimeError(f"Empty runtime classpath in {classpath_file}")
     for path in [jar, *dependencies]:
         if not path.is_file():
             raise RuntimeError(f"Missing JAR: {path}")
@@ -216,12 +252,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix="html2openxml-readme-") as work:
         work_dir = Path(work)
         source = work_dir / "Main.java"
-        source.write_text(examples[0], encoding="utf-8")
+        source.write_text(example, encoding="utf-8")
         subprocess.run([javac, "--release", "11", "-encoding", "UTF-8", "-cp", classpath,
                         "-d", work, str(source)], check=True, timeout=300)
         subprocess.run([java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath)),
                         "Main"], cwd=work, check=True, timeout=300)
-        check_docx(work_dir / "output.docx")
+        output = work_dir / "output.docx"
+        try:
+            check_docx(output)
+        except Exception:
+            if output.is_file():
+                shutil.copyfile(output, jar.parent / "failed-readme-output.docx")
+            raise
     print("PASS: installation coordinates and changelog, bytecode <= 55, Java 11 compilation and DOCX content")
 
 

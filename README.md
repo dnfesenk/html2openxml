@@ -28,7 +28,7 @@ to create Word documents.
 The library runs on **Java 11 or later** and is available from
 [Maven Central](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml).
 
-The snippets assume an existing Java project. For Java 11, set
+CI tests the example on Java 11, 17, and 25. The snippets assume a Java project. For Java 11, set
 `<maven.compiler.release>11</maven.compiler.release>` in Maven's `<properties>`
 with Maven Compiler Plugin 3.6 or later. In Gradle, apply the Java plugin and use
 `java { toolchain { languageVersion.set(JavaLanguageVersion.of(11)) } }`.
@@ -46,8 +46,6 @@ For **Maven**, add this dependency to the project's top-level `<dependencies>` i
 ```
 
 For **Gradle** (Groovy DSL), add Maven Central and the dependency to `build.gradle`.
-If you manage repositories in `settings.gradle` or `settings.gradle.kts`, configure
-`mavenCentral()` there and omit the project-level `repositories` block.
 
 ```groovy
 repositories {
@@ -71,12 +69,15 @@ dependencies {
 }
 ```
 
+If you manage repositories in `settings.gradle` or `settings.gradle.kts`, configure
+`mavenCentral()` there and omit the project-level `repositories` block.
+
 Before upgrading, check the [changelog](CHANGELOG.md) for compatibility notes.
 
 ## Usage
 
 This example converts the HTML paragraph `<p>Hello, world!</p>` into a Word document.
-Save it as `src/main/java/Main.java` in a new Java project. Because `Main` is in the
+Save it as `src/main/java/Main.java` in your project. Because `Main` is in the
 default package, leave out `module-info.java` for this example.
 
 <!-- CI compiles and runs the first Java block under the exact heading ## Usage. -->
@@ -107,7 +108,7 @@ Using Java 11 or later, run `Main` from your IDE or with your build tool.
 
 - In **Maven**, run `mvn compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java -Dexec.mainClass=Main`.
 - In **Gradle**, add the following settings to your build script, merging the plugin into
-  any existing `plugins` block. This syntax works in Groovy and Kotlin DSL.
+  any existing `plugins` block. This syntax works in both the Groovy and Kotlin DSLs.
 
 ```kotlin
 plugins {
@@ -122,12 +123,12 @@ application {
 Run `./gradlew run` with the Gradle wrapper or `gradle run` with a local installation.
 
 On success, the program saves `output.docx` to its working directory. Open it to see one
-editable paragraph that reads **Hello, world!**
+editable paragraph that reads **Hello, world!**.
 
 The example catches `Docx4JException` and prints a stack trace, so the process can exit
 with status 0 even if conversion or saving fails. For automation, let the exception propagate from `main`.
 
-The Java snippets in later sections are fragments. They use the imports above and assume
+The Java snippets in later sections are fragments. They assume the imports above and
 a method that declares `throws Docx4JException`.
 
 ## Inline CSS
@@ -330,8 +331,8 @@ Oversized inputs raise `IllegalArgumentException`.
 
 ## Custom Tag Handlers
 
+To support custom tags, implement `TagHandler` and register your implementation with the converter.
 Import `java.util.Map`, `com.denisfesenko.core.TagHandler`, and `org.jsoup.nodes.Node`.
-Implement `TagHandler` and register your implementation with the converter.
 
 ```java
 TagHandler customTagHandler = new TagHandler() {
@@ -361,14 +362,12 @@ without invoking user handlers for `div` or re-running handlers from outside a t
 
 ## Limitations
 
-The converter supports a [subset of HTML](#supported-html-elements) and
-[inline CSS](#inline-css). Only inline `style` attributes supply CSS. The converter ignores
-`<style>` blocks, class and ID selectors, and external stylesheets. CSS positioning and
-flexbox are unsupported.
-
-[Images](#images) must be embedded as Base64 data URIs.
-
-Use [custom tag handlers](#custom-tag-handlers) to add support for custom markup.
+- The converter supports a [subset of HTML](#supported-html-elements). Use
+  [custom tag handlers](#custom-tag-handlers) to support additional markup.
+- The converter reads [CSS](#inline-css) only from inline `style` attributes. It ignores
+  `<style>` blocks, class and ID selectors, and external stylesheets. CSS positioning and
+  flexbox are unsupported.
+- Embed [images](#images) as Base64 data URIs.
 
 ## Contributing
 
