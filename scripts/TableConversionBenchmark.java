@@ -9,9 +9,12 @@ import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.function.ToLongFunction;
+import java.util.stream.Collectors;
 
 /** Local benchmark for appending a table to an existing document. See scripts/README.md. */
 public class TableConversionBenchmark {
@@ -27,6 +30,7 @@ public class TableConversionBenchmark {
     private final long[] warmupSamples = new long[WARMUP_WINDOW];
     private long previousMedian;
     private int samplesWithGc;
+    private long gcMillis;
 
     private TableConversionBenchmark(int rows, int prefixSize, int measurements) {
         this.rows = rows;
@@ -40,10 +44,24 @@ public class TableConversionBenchmark {
         if (args.length != 1 || args[0].isBlank()) {
             throw new IllegalArgumentException("Pass the Git commit being benchmarked");
         }
-        int measurements = rounds("benchmark.measurements", 21, 5);
+        int measurements;
+        int warmupLimit;
+        try {
+            measurements = rounds("benchmark.measurements", 21, 5);
+            warmupLimit = rounds("benchmark.warmups", 90, 1);
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            System.exit(2);
+            return;
+        }
         System.out.println("Commit: " + args[0]);
         System.out.println("JDK: " + System.getProperty("java.vendor") + " " + Runtime.version());
         System.out.println("JVM options: " + ManagementFactory.getRuntimeMXBean().getInputArguments());
+        System.out.printf("OS: %s %s, %s, %d available processors%n", System.getProperty("os.name"),
+                System.getProperty("os.version"), System.getProperty("os.arch"),
+                Runtime.getRuntime().availableProcessors());
+        System.out.println("GC: " + COLLECTORS.stream().map(GarbageCollectorMXBean::getName)
+                .collect(Collectors.joining(", ")));
 
         var cases = new ArrayList<TableConversionBenchmark>();
         for (int rows : List.of(10, 100)) {
@@ -52,8 +70,8 @@ public class TableConversionBenchmark {
             }
         }
 
-        int warmups = warmUp(cases);
-        System.out.printf("Per case: %d warmups, %d measurements%n", warmups, measurements);
+        int warmups = warmUp(cases, warmupLimit);
+        System.out.printf("Per case: %d warmup%s, %d measurements%n", warmups, warmups == 1 ? "" : "s", measurements);
 
         // Restart the sequence so the measured order is independent of warmup duration.
         var order = new ArrayList<>(cases);
@@ -69,32 +87,48 @@ public class TableConversionBenchmark {
     }
 
     private static void printResults(List<TableConversionBenchmark> cases) {
-        double baseline = 0;
+        var baselines = new HashMap<Integer, Double>();
         for (var benchmark : cases) {
             Arrays.sort(benchmark.samples);
-            double median = benchmark.percentileMs(0.5);
             if (benchmark.prefixSize == 0) {
-                baseline = median;
+                baselines.put(benchmark.rows, benchmark.percentileMs(0.5));
             }
+        }
+        for (var benchmark : cases) {
+            Double baseline = baselines.get(benchmark.rows);
+            if (baseline == null || baseline <= 0) {
+                throw benchmark.failure("missing or zero median for the matching zero-prefix case");
+            }
+            double median = benchmark.percentileMs(0.5);
             System.out.printf(Locale.ROOT, "%s: median %.3f ms (%.2fx vs 0), "
-                            + "min %.3f, p25 %.3f, p75 %.3f, max %.3f ms, samples with GC: %s%n",
+                            + "min %.3f, p25 %.3f, p75 %.3f, max %.3f ms, samples with GC: %s, total GC time: %s%n",
                     benchmark, median, median / baseline, benchmark.percentileMs(0),
                     benchmark.percentileMs(0.25), benchmark.percentileMs(0.75), benchmark.percentileMs(1),
-                    benchmark.samplesWithGc < 0 ? "n/a" : benchmark.samplesWithGc);
+                    benchmark.samplesWithGc < 0 ? "n/a" : benchmark.samplesWithGc,
+                    benchmark.gcMillis < 0 ? "n/a" : benchmark.gcMillis + " ms");
         }
     }
 
     private static int rounds(String property, int fallback, int minimum) {
-        int count = Integer.parseInt(System.getProperty(property, Integer.toString(fallback)));
+        String value = System.getProperty(property);
+        if (value == null) {
+            return fallback;
+        }
+        int count;
+        try {
+            count = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(property + " must be an integer, got '" + value + "'");
+        }
         if (count < minimum) {
             throw new IllegalArgumentException(property + " must be at least " + minimum + ", got " + count);
         }
         return count;
     }
 
-    private static int warmUp(List<TableConversionBenchmark> cases) throws InvalidFormatException {
+    private static int warmUp(List<TableConversionBenchmark> cases, int limit) throws InvalidFormatException {
         boolean adaptive = System.getProperty("benchmark.warmups") == null;
-        int limit = rounds("benchmark.warmups", 90, 1);
+        int stableWindows = 0;
         var order = new ArrayList<>(cases);
         var random = new Random(SHUFFLE_SEED);
         for (int round = 0; round < limit; round++) {
@@ -108,13 +142,14 @@ public class TableConversionBenchmark {
                 for (var benchmark : order) {
                     stable &= benchmark.stableWarmup();
                 }
-                if (completed >= 30 && stable) {
+                stableWindows = stable ? stableWindows + 1 : 0;
+                if (completed >= 30 && stableWindows >= 2) {
                     return completed;
                 }
             }
         }
         if (adaptive) {
-            System.err.println("Warmup medians still varied by over 10% at " + limit + " rounds.");
+            System.err.println("Warmup ended after " + limit + " rounds without two consecutive stable windows.");
         }
         return limit;
     }
@@ -135,17 +170,17 @@ public class TableConversionBenchmark {
         return (lower + (upper - lower) * (index - (int) index)) / 1_000_000.0;
     }
 
-    private static long collections() {
+    private static long gcTotal(ToLongFunction<GarbageCollectorMXBean> metric) {
         if (COLLECTORS.isEmpty()) {
             return -1;
         }
         long total = 0;
         for (var collector : COLLECTORS) {
-            long count = collector.getCollectionCount();
-            if (count < 0) {
+            long value = metric.applyAsLong(collector);
+            if (value < 0) {
                 return -1;
             }
-            total += count;
+            total += value;
         }
         return total;
     }
@@ -158,17 +193,24 @@ public class TableConversionBenchmark {
             main.addParagraphOfText("prefix " + i);
         }
 
-        long before = collections();
+        long timeBefore = gcTotal(GarbageCollectorMXBean::getCollectionTime);
+        long before = gcTotal(GarbageCollectorMXBean::getCollectionCount);
         long start = System.nanoTime();
         converter.convert(html, document);
         long elapsed = System.nanoTime() - start;
-        long after = collections();
+        long after = gcTotal(GarbageCollectorMXBean::getCollectionCount);
+        long timeAfter = gcTotal(GarbageCollectorMXBean::getCollectionTime);
 
         if (measured) {
             if (before < 0 || after < 0) {
                 samplesWithGc = -1;
             } else if (after > before && samplesWithGc >= 0) {
                 samplesWithGc++;
+            }
+            if (timeBefore < 0 || timeAfter < timeBefore) {
+                gcMillis = -1;
+            } else if (gcMillis >= 0) {
+                gcMillis += timeAfter - timeBefore;
             }
         }
         validate(Texts.of(document).blocks());
@@ -204,7 +246,12 @@ public class TableConversionBenchmark {
         if (table.getKind() != TextBlock.Kind.TABLE) {
             throw failure("block " + prefixSize + ": expected table, got " + describe(table));
         }
-        for (int i = prefixSize + 1; i < blocks.size(); i++) {
+        int trailing = blocks.size() - prefixSize - 1;
+        if (trailing > 1) {
+            throw failure("expected at most one empty paragraph after table, got " + trailing + " blocks");
+        }
+        if (trailing == 1) {
+            int i = prefixSize + 1;
             var block = blocks.get(i);
             if (block.getKind() != TextBlock.Kind.PARAGRAPH || !block.getText().isEmpty()) {
                 throw failure("block " + i + ": expected empty paragraph after table, got " + describe(block));

@@ -61,11 +61,22 @@ jobs:
       - name: Compile README with --release 11 and run on Java ${{ matrix.runtime }}
         run: python3 scripts/readme_smoke.py
 
-      - name: Compile the optional table benchmark without running it
+      - name: Smoke test the table benchmark on Java 11
         if: matrix.runtime == '11'
-        run: >-
-          javac --release 11 -cp "target/classes:$(cat target/runtime-classpath.txt)"
-          -d target/benchmark scripts/TableConversionBenchmark.java
+        shell: bash
+        env:
+          BENCHMARK_JAVA_OPTS: -Xms512m -Xmx512m -Dbenchmark.warmups=1 -Dbenchmark.measurements=5
+        run: |
+          sh -n scripts/table_benchmark.sh
+          log="$RUNNER_TEMP/table-benchmark.log"
+          ./scripts/table_benchmark.sh | tee "$log"
+          grep -Fx "Commit: $(git rev-parse HEAD)" "$log"
+          grep -Fx 'Per case: 1 warmup, 5 measurements' "$log"
+          for rows in 10 100; do
+            for prefix in 0 500 1000; do
+              grep -q "^${rows}x10, $prefix prefix paragraphs: median " "$log"
+            done
+          done
 
       - name: Upload test reports on failure
         if: failure()
