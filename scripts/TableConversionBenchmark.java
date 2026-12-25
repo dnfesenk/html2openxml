@@ -19,7 +19,6 @@ import java.util.stream.Collectors;
 public class TableConversionBenchmark {
     private static final int COLUMNS = 10;
     private static final int SHUFFLE_SEED = 26;
-    private static final int WARMUP_WINDOW = 5;
     private static final int MAX_ROUNDS = 100_000;
     private static final List<GarbageCollectorMXBean> COLLECTORS = ManagementFactory.getGarbageCollectorMXBeans();
 
@@ -29,8 +28,7 @@ public class TableConversionBenchmark {
     private final long[] samples;
     private final long[] samplesWithoutGc;
     private final List<CollectorStats> collectors = new ArrayList<>();
-    private final long[] warmupSamples = new long[WARMUP_WINDOW];
-    private long previousMedian;
+    private final BenchmarkWarmup warmup = new BenchmarkWarmup();
     private int withoutGc;
 
     private TableConversionBenchmark(int rows, int prefixSize, int measurements) {
@@ -53,7 +51,7 @@ public class TableConversionBenchmark {
         int warmupLimit;
         try {
             measurements = rounds("benchmark.measurements", 21, 5);
-            warmupLimit = rounds("benchmark.warmups", 90, 1);
+            warmupLimit = rounds("benchmark.warmups", BenchmarkWarmup.MAX_ROUNDS, 1);
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             System.exit(2);
@@ -84,7 +82,7 @@ public class TableConversionBenchmark {
         for (int i = 0; i < measurements; i++) {
             Collections.shuffle(order, random);
             for (var benchmark : order) {
-                benchmark.samples[i] = benchmark.convertOnce(true);
+                benchmark.convertOnce(i, true);
             }
         }
 
@@ -140,37 +138,22 @@ public class TableConversionBenchmark {
 
     private static int warmUp(List<TableConversionBenchmark> cases, int limit) throws InvalidFormatException {
         boolean adaptive = System.getProperty("benchmark.warmups") == null;
-        int stableWindows = 0;
         var order = new ArrayList<>(cases);
         var random = new Random(SHUFFLE_SEED);
         for (int round = 0; round < limit; round++) {
             Collections.shuffle(order, random);
+            boolean stable = true;
             for (var benchmark : order) {
-                benchmark.warmupSamples[round % WARMUP_WINDOW] = benchmark.convertOnce(false);
+                benchmark.convertOnce(round, false);
+                stable &= benchmark.warmup.stable();
             }
-            int completed = round + 1;
-            if (adaptive && completed % WARMUP_WINDOW == 0) {
-                boolean stable = true;
-                for (var benchmark : order) {
-                    stable &= benchmark.stableWarmup();
-                }
-                stableWindows = stable ? stableWindows + 1 : 0;
-                if (completed >= 30 && stableWindows >= 2) {
-                    System.out.println("Warmup: adaptive (stable)");
-                    return completed;
-                }
+            if (adaptive && stable) {
+                System.out.println("Warmup: adaptive (stable)");
+                return round + 1;
             }
         }
         System.out.println(adaptive ? "Warmup: adaptive (not stable)" : "Warmup: fixed");
         return limit;
-    }
-
-    private boolean stableWarmup() {
-        Arrays.sort(warmupSamples);
-        long median = warmupSamples[WARMUP_WINDOW / 2];
-        boolean stable = Math.abs(median - previousMedian) <= Math.max(previousMedian * 0.10, 20_000);
-        previousMedian = median;
-        return stable;
     }
 
     // Linearly interpolate between adjacent sorted samples, including the middle pair for even counts.
@@ -198,25 +181,25 @@ public class TableConversionBenchmark {
             timeBefore = bean.getCollectionTime();
         }
 
-        boolean finishWithoutGc() {
+        boolean finishWithoutGc(boolean measured) {
             long time = bean.getCollectionTime();
             long count = bean.getCollectionCount();
-            if (timeBefore < 0 || time < timeBefore) {
-                millis = -1;
-            } else if (millis >= 0) {
-                millis += time - timeBefore;
-            }
-            if (countBefore < 0 || count < countBefore) {
-                affectedSamples = -1;
-                return false;
-            }
-            if (count > countBefore || (timeBefore >= 0 && time > timeBefore)) {
-                if (affectedSamples >= 0) {
+            boolean countKnown = countBefore >= 0 && count >= countBefore;
+            boolean timeKnown = timeBefore >= 0 && time >= timeBefore;
+            boolean changed = count > countBefore || (timeKnown && time > timeBefore);
+            if (measured) {
+                if (!timeKnown) {
+                    millis = -1;
+                } else if (millis >= 0) {
+                    millis += time - timeBefore;
+                }
+                if (!countKnown) {
+                    affectedSamples = -1;
+                } else if (changed && affectedSamples >= 0) {
                     affectedSamples++;
                 }
-                return false;
             }
-            return true;
+            return countKnown && !changed;
         }
 
         void print() {
@@ -225,7 +208,7 @@ public class TableConversionBenchmark {
         }
     }
 
-    private long convertOnce(boolean measured) throws InvalidFormatException {
+    private void convertOnce(int round, boolean measured) throws InvalidFormatException {
         var converter = new HtmlToOpenXMLConverter();
         var document = WordprocessingMLPackage.createPackage();
         var main = document.getMainDocumentPart();
@@ -240,17 +223,22 @@ public class TableConversionBenchmark {
         converter.convert(html, document);
         long elapsed = System.nanoTime() - start;
 
+        boolean noGc = !collectors.isEmpty();
+        for (var collector : collectors) {
+            noGc &= collector.finishWithoutGc(measured);
+        }
         if (measured) {
-            boolean noGc = !collectors.isEmpty();
-            for (var collector : collectors) {
-                noGc &= collector.finishWithoutGc();
-            }
+            samples[round] = elapsed;
             if (noGc) {
                 samplesWithoutGc[withoutGc++] = elapsed;
             }
+        } else {
+            warmup.record(elapsed, noGc);
+            // Validate each workload before measuring, keeping text extraction out of the sample loop.
+            if (round == 0) {
+                validate(Texts.of(document).blocks());
+            }
         }
-        validate(Texts.of(document).blocks());
-        return elapsed;
     }
 
     @Override

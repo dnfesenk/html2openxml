@@ -7,15 +7,15 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ -z "$1" ]; }; then
   exit 2
 fi
 
-# A worktree has a .git file. Source archives have neither a file nor a directory.
+# A converter can also live in a subdirectory of a larger Git checkout.
 revision() {
-  if [ ! -e .git ]; then
+  if [ ! -e .git ] && ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo unknown
     return
   fi
   commit=$(git rev-parse --verify HEAD) || return
   changes=$(git status --porcelain --untracked-files=all --ignored=traditional -- "$@" \
-    ':(exclude)**/.DS_Store' ':(exclude)**/*.sw?' ':(exclude)**/*~') || return
+    ':(exclude)**/.DS_Store' ':(exclude)**/*.swp' ':(exclude)**/*.swo' ':(exclude)**/*~') || return
   if [ -n "$changes" ]; then
     commit="$commit-dirty"
   fi
@@ -25,19 +25,21 @@ revision() {
 root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd -P)
 checkout=${1-"$root"}
 case "$checkout" in -*) checkout="./$checkout" ;; esac
-CDPATH= cd -P "$checkout"
+if ! CDPATH= cd -P "$checkout" 2>/dev/null; then
+  echo "Cannot open converter directory: $checkout" >&2
+  exit 2
+fi
 if [ ! -f pom.xml ] || [ ! -d src/main ]; then
   echo "Expected an html2openxml checkout with pom.xml and src/main in $checkout" >&2
   exit 2
 fi
 # Avoid resolving the legacy release's build extensions, even offline. The
 # benchmark compilation below checks the actual APIs for other POM layouts.
-if tr -d '[:space:]' < pom.xml | grep -q '<artifactId>html2openxml</artifactId><version>1\.'; then
+if tr -d '[:space:]' < pom.xml | sed 's/<properties>.*//;s/<dependencies>.*//;s/<build>.*//' | grep -q '<version>1\.'; then
   echo "This benchmark requires html2openxml v2.x with docx4j Texts. Version 1.x is unsupported." >&2
   exit 2
 fi
-harness=$(cd "$root" && revision scripts/table_benchmark.sh scripts/TableConversionBenchmark.java)
-converter=$(revision pom.xml .mvn mvnw src/main)
+harness=$(cd "$root" && revision scripts/table_benchmark.sh scripts/TableConversionBenchmark.java scripts/BenchmarkWarmup.java)
 echo "Benchmark scripts: $harness"
 
 # Reject malformed round counts before spending time on Maven.
@@ -57,7 +59,8 @@ for option do
   fi
 done
 
-# Pin Maven, javac and the benchmark to the JDK selected by JAVA_HOME or java on PATH.
+# Validate the same options and environment that the benchmark JVM will use.
+unset JAVA_OPTS JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
 if ! settings=$("${JAVA_HOME:+$JAVA_HOME/bin/}java" -XshowSettings:properties -version 2>&1); then
   echo "Cannot start Java. Set JAVA_HOME to a JDK 11 or later." >&2
   exit 2
@@ -75,6 +78,10 @@ if [ -z "$JAVA_HOME" ] || [ ! -x "$JAVA_HOME/bin/javac" ] || [ ! -x "$JAVA_HOME/
   exit 2
 fi
 export JAVA_HOME
+if ! "$JAVA_HOME/bin/java" "$@" -version >/dev/null 2>&1; then
+  echo "Cannot start Java with BENCHMARK_JAVA_OPTS='$options'" >&2
+  exit 2
+fi
 
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) sep=';'; cpu=${PROCESSOR_IDENTIFIER:-} ;;
@@ -92,28 +99,25 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# Include the checkout's other build inputs, even when they live outside src/.
-# Use the working files so staged and unstaged changes both reach Maven.
-(
-  set +f
-  for entry in * .[!.]* ..?*; do
-    [ -e "$entry" ] || continue
-    case "$entry" in
-      .git|target|.DS_Store|*.sw?|*~|"${work##*/}") continue ;;
-      pom.xml|src|.mvn|mvnw) ;;
-      *)
-        if [ -e .git ]; then
-          tracked=$(git ls-files -- "$entry")
-          [ -n "$tracked" ] || continue
-        fi
-        ;;
-    esac
-    cp -R "./$entry" "$work/"
+# Use the same inputs for the revision label and the isolated Maven build.
+copy_converter() {
+  converter=$(revision "$@")
+  mkdir -p "$work/src"
+  for entry do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    # Git tracks a link's destination string, not the contents copied through it.
+    links=$(find "$entry" -type l -print -quit)
+    if [ -n "$links" ]; then
+      case "$converter" in unknown|*-dirty) ;; *) converter="$converter-dirty" ;; esac
+    fi
+    cp -RL "$entry" "$work/$entry"
   done
-)
-cp "$root/scripts/TableConversionBenchmark.java" "$work/"
+  find "$work" -type f \( -name .DS_Store -o -name '*.swp' -o -name '*.swo' -o -name '*~' \) -delete
+}
+copy_converter pom.xml .mvn mvnw src/main
+cp "$root/scripts/TableConversionBenchmark.java" "$root/scripts/BenchmarkWarmup.java" "$work/"
 maven=mvn
-if [ -x mvnw ]; then
+if [ -x "$work/mvnw" ]; then
   maven=./mvnw
 fi
 
@@ -123,15 +127,17 @@ fi
   # Maven 3.9+ reads MAVEN_ARGS itself. Pass it exactly once on all versions.
   maven_args=${MAVEN_ARGS-}
   unset MAVEN_ARGS
-  "$maven" $maven_args --show-version --batch-mode --no-transfer-progress compile \
+  if ! "$maven" $maven_args --show-version --batch-mode --no-transfer-progress compile \
     org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath \
-    -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt "-Dmdep.pathSeparator=$sep"
-
-  classpath="target/classes$sep$(cat target/runtime-classpath.txt)"
-  if ! "$JAVA_HOME/bin/javac" -version --release 11 -cp "$classpath" -d target/benchmark TableConversionBenchmark.java; then
-    echo "Check converter compatibility. The benchmark requires the v2.x append API and docx4j Texts/TextBlock." >&2
+    -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt "-Dmdep.pathSeparator=$sep"; then
+    echo "Maven build failed. Check the error above, the converter revision (v2.x required) and the offline cache." >&2
     exit 2
   fi
-  unset JAVA_OPTS JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
+
+  classpath="target/classes$sep$(cat target/runtime-classpath.txt)"
+  if ! "$JAVA_HOME/bin/javac" -version -cp "$classpath" -d target/benchmark BenchmarkWarmup.java TableConversionBenchmark.java; then
+    echo "Benchmark compilation failed. If APIs are missing, check for the v2.x append API and docx4j Texts/TextBlock." >&2
+    exit 2
+  fi
   "$JAVA_HOME/bin/java" "$@" -cp "target/benchmark$sep$classpath" TableConversionBenchmark "$converter"
 )
