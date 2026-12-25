@@ -61,23 +61,6 @@ jobs:
       - name: Compile README with --release 11 and run on Java ${{ matrix.runtime }}
         run: python3 scripts/readme_smoke.py
 
-      - name: Smoke test the table benchmark on Java 11
-        if: matrix.runtime == '11'
-        shell: bash
-        env:
-          BENCHMARK_JAVA_OPTS: -Xms512m -Xmx512m -Dbenchmark.warmups=1 -Dbenchmark.measurements=5
-        run: |
-          sh -n scripts/table_benchmark.sh
-          log="$RUNNER_TEMP/table-benchmark.log"
-          ./scripts/table_benchmark.sh | tee "$log"
-          grep -Fx "Commit: $(git rev-parse HEAD)" "$log"
-          grep -Fx 'Per case: 1 warmup, 5 measurements' "$log"
-          for rows in 10 100; do
-            for prefix in 0 500 1000; do
-              grep -q "^${rows}x10, $prefix prefix paragraphs: median " "$log"
-            done
-          done
-
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -86,3 +69,28 @@ jobs:
           path: target/surefire-reports/
           if-no-files-found: ignore
           retention-days: 7
+
+  benchmark:
+    name: Table benchmark smoke test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - name: Check out benchmark and release tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 11
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '11'
+          cache: maven
+
+      - name: Check the wrapper and conversion results
+        shell: bash
+        run: bash scripts/table_benchmark_smoke.sh

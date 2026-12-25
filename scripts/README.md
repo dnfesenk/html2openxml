@@ -9,11 +9,15 @@ behind `java` on `PATH` and uses it for Maven, `javac` and the benchmark.
 ./scripts/table_benchmark.sh
 ```
 
-The script builds in a temporary directory and leaves your `target/` intact.
-With dependencies already cached, use `MAVEN_ARGS=-o` to run Maven offline.
-The benchmark stays out of the library JAR. On Java 11, CI checks the shell
-syntax and runs the script with one warmup and five measurements per case.
-It checks the commit, round counts and all six cases without any speed threshold.
+The script builds a temporary copy of the working tree and leaves your `target/`
+intact. Run the script online once for **each revision** before using
+`MAVEN_ARGS=-o`. Maven needs the revision's dependencies and build plugins,
+including `maven-dependency-plugin:3.7.0`, in its local cache.
+
+The benchmark stays out of the library JAR. CI runs a Java 11 smoke test on
+Linux and Windows (Git Bash). It checks argument errors and all six cases.
+Linux also checks a separate `v2.0.0` worktree, dirty labels and adaptive warmup.
+There are no speed thresholds.
 
 ## Compare revisions
 
@@ -23,8 +27,10 @@ versions that predate the benchmark. The script needs the append overload of
 `convert` and the `Texts` and `TextBlock` APIs in docx4j 17.3.6. The v1.x
 release uses docx4j 11.4.9 and lacks these text APIs.
 
-Use the same idle machine, JDK, heap and round counts. Alternate the releases
-to see whether a difference persists as the machine warms up.
+Use the same idle machine, JDK and heap. A plain run adapts its warmup length
+to the observed timings. The recipe below **disables adaptive warmup** so both
+revisions get the same 30 warmup rounds as the illustrative baseline. Alternate
+the releases to see whether a difference persists as the machine warms up.
 
 ```sh
 git worktree add --detach ../html2openxml-before v2.3.0
@@ -37,11 +43,12 @@ done
 git worktree remove ../html2openxml-before
 ```
 
-The commit label includes `-dirty` for tracked changes, untracked files and
-ignored files under `src/`, `pom.xml`, `.mvn/`, `mvnw` or the benchmark's `scripts/`.
-With separate checkouts the script reports the two revisions independently.
-A source archive without Git metadata gets the label `unknown`. Git errors in
-a checkout stop the run.
+The script always prints separate revisions. `Commit` refers to the converter
+and checks `src/main/`, `pom.xml`, `.mvn/` and `mvnw`. `Benchmark scripts` checks
+`table_benchmark.sh` and `TableConversionBenchmark.java`. Tracked changes,
+untracked files and ignored inputs add `-dirty` to the corresponding label.
+The checks skip Finder metadata, editor swap files and backup files ending in
+`~`. Source archives without Git metadata get the label `unknown`.
 
 ## What the numbers mean
 
@@ -59,16 +66,21 @@ The benchmark JVM ignores `JAVA_OPTS`, `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` a
 
 - The benchmark shuffles cases with a fixed seed and restarts the sequence for
   measurements. By default it warms up for 30 to 90 rounds. Every five rounds it
-  compares each case's median with the previous five. All six medians must change
-  by at most 10% for two consecutive comparisons. It warns if this hasn't happened
-  by round 90. Set `-Dbenchmark.warmups=N` for a fixed count of at least one.
+  compares each case's median with the previous five. All six changes must stay
+  within the larger of 10% of the previous median and 20 µs for two consecutive
+  comparisons. If this hasn't happened by round 90, the log shows
+  `Warmup: adaptive (not stable)`. Set `-Dbenchmark.warmups=N` for a fixed count
+  from 1 to 100,000.
 - Each case gets 21 measurements by default. Set `-Dbenchmark.measurements=N` for
-  any count of at least five. The median averages the middle pair for even counts.
+  a count from 5 to 100,000. The median averages the middle pair for even counts.
 - Times are in milliseconds. Each ratio uses the zero-prefix median for that table
-  size. Min, p25, p75 and max show the spread. The GC figures count samples with
-  a collection and sum changes in the JVM's collection time counters around the
-  measured conversions. These counters are approximate. All samples contribute
-  to the results, including those with GC.
+  size. Min, p25, p75 and max show the spread. All samples contribute to the main
+  median and ratios.
+- The second median uses only samples with no observed garbage collection. The
+  fraction shows how many qualified. An empty subset gives `n/a`. The script
+  reports affected samples and elapsed collection time separately for each JVM
+  collector. Its counters are approximate and may cover overlapping cycles and
+  pauses, so adding their times could count the same interval twice.
 
 ## Illustrative baseline
 

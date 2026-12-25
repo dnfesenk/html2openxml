@@ -13,7 +13,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
-import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 
 /** Local benchmark for appending a table to an existing document. See scripts/README.md. */
@@ -21,21 +20,27 @@ public class TableConversionBenchmark {
     private static final int COLUMNS = 10;
     private static final int SHUFFLE_SEED = 26;
     private static final int WARMUP_WINDOW = 5;
+    private static final int MAX_ROUNDS = 100_000;
     private static final List<GarbageCollectorMXBean> COLLECTORS = ManagementFactory.getGarbageCollectorMXBeans();
 
     private final int rows;
     private final int prefixSize;
     private final String html;
     private final long[] samples;
+    private final long[] samplesWithoutGc;
+    private final List<CollectorStats> collectors = new ArrayList<>();
     private final long[] warmupSamples = new long[WARMUP_WINDOW];
     private long previousMedian;
-    private int samplesWithGc;
-    private long gcMillis;
+    private int withoutGc;
 
     private TableConversionBenchmark(int rows, int prefixSize, int measurements) {
         this.rows = rows;
         this.prefixSize = prefixSize;
         samples = new long[measurements];
+        samplesWithoutGc = new long[measurements];
+        for (var collector : COLLECTORS) {
+            collectors.add(new CollectorStats(collector));
+        }
         String row = "<tr>" + "<td>cell</td>".repeat(COLUMNS) + "</tr>";
         html = "<table>" + row.repeat(rows) + "</table>";
     }
@@ -91,7 +96,7 @@ public class TableConversionBenchmark {
         for (var benchmark : cases) {
             Arrays.sort(benchmark.samples);
             if (benchmark.prefixSize == 0) {
-                baselines.put(benchmark.rows, benchmark.percentileMs(0.5));
+                baselines.put(benchmark.rows, percentileMs(benchmark.samples, 0.5));
             }
         }
         for (var benchmark : cases) {
@@ -99,13 +104,19 @@ public class TableConversionBenchmark {
             if (baseline == null || baseline <= 0) {
                 throw benchmark.failure("missing or zero median for the matching zero-prefix case");
             }
-            double median = benchmark.percentileMs(0.5);
+            long[] samples = benchmark.samples;
+            double median = percentileMs(samples, 0.5);
             System.out.printf(Locale.ROOT, "%s: median %.3f ms (%.2fx vs 0), "
-                            + "min %.3f, p25 %.3f, p75 %.3f, max %.3f ms, samples with GC: %s, total GC time: %s%n",
-                    benchmark, median, median / baseline, benchmark.percentileMs(0),
-                    benchmark.percentileMs(0.25), benchmark.percentileMs(0.75), benchmark.percentileMs(1),
-                    benchmark.samplesWithGc < 0 ? "n/a" : benchmark.samplesWithGc,
-                    benchmark.gcMillis < 0 ? "n/a" : benchmark.gcMillis + " ms");
+                            + "min %.3f, p25 %.3f, p75 %.3f, max %.3f ms%n",
+                    benchmark, median, median / baseline, percentileMs(samples, 0),
+                    percentileMs(samples, 0.25), percentileMs(samples, 0.75), percentileMs(samples, 1));
+            long[] subset = Arrays.copyOf(benchmark.samplesWithoutGc, benchmark.withoutGc);
+            Arrays.sort(subset);
+            System.out.printf("  Median without observed GC (%d/%d): %s%n", subset.length, samples.length,
+                    subset.length == 0 ? "n/a" : String.format(Locale.ROOT, "%.3f ms", percentileMs(subset, 0.5)));
+            for (var collector : benchmark.collectors) {
+                collector.print();
+            }
         }
     }
 
@@ -120,8 +131,9 @@ public class TableConversionBenchmark {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(property + " must be an integer, got '" + value + "'");
         }
-        if (count < minimum) {
-            throw new IllegalArgumentException(property + " must be at least " + minimum + ", got " + count);
+        if (count < minimum || count > MAX_ROUNDS) {
+            throw new IllegalArgumentException(property + " must be between " + minimum + " and " + MAX_ROUNDS
+                    + ", got " + count);
         }
         return count;
     }
@@ -144,45 +156,73 @@ public class TableConversionBenchmark {
                 }
                 stableWindows = stable ? stableWindows + 1 : 0;
                 if (completed >= 30 && stableWindows >= 2) {
+                    System.out.println("Warmup: adaptive (stable)");
                     return completed;
                 }
             }
         }
-        if (adaptive) {
-            System.err.println("Warmup ended after " + limit + " rounds without two consecutive stable windows.");
-        }
+        System.out.println(adaptive ? "Warmup: adaptive (not stable)" : "Warmup: fixed");
         return limit;
     }
 
     private boolean stableWarmup() {
         Arrays.sort(warmupSamples);
         long median = warmupSamples[WARMUP_WINDOW / 2];
-        boolean stable = Math.abs(median - previousMedian) <= previousMedian * 0.10;
+        boolean stable = Math.abs(median - previousMedian) <= Math.max(previousMedian * 0.10, 20_000);
         previousMedian = median;
         return stable;
     }
 
     // Linearly interpolate between adjacent sorted samples, including the middle pair for even counts.
-    private double percentileMs(double fraction) {
+    private static double percentileMs(long[] samples, double fraction) {
         double index = fraction * (samples.length - 1);
         long lower = samples[(int) index];
         long upper = samples[(int) Math.ceil(index)];
         return (lower + (upper - lower) * (index - (int) index)) / 1_000_000.0;
     }
 
-    private static long gcTotal(ToLongFunction<GarbageCollectorMXBean> metric) {
-        if (COLLECTORS.isEmpty()) {
-            return -1;
+    // Cycle and pause counters can overlap. Keep each MXBean's measurements separate.
+    private static final class CollectorStats {
+        private final GarbageCollectorMXBean bean;
+        private long countBefore;
+        private long timeBefore;
+        private int affectedSamples;
+        private long millis;
+
+        CollectorStats(GarbageCollectorMXBean bean) {
+            this.bean = bean;
         }
-        long total = 0;
-        for (var collector : COLLECTORS) {
-            long value = metric.applyAsLong(collector);
-            if (value < 0) {
-                return -1;
+
+        void start() {
+            countBefore = bean.getCollectionCount();
+            timeBefore = bean.getCollectionTime();
+        }
+
+        boolean finishWithoutGc() {
+            long time = bean.getCollectionTime();
+            long count = bean.getCollectionCount();
+            if (timeBefore < 0 || time < timeBefore) {
+                millis = -1;
+            } else if (millis >= 0) {
+                millis += time - timeBefore;
             }
-            total += value;
+            if (countBefore < 0 || count < countBefore) {
+                affectedSamples = -1;
+                return false;
+            }
+            if (count > countBefore || (timeBefore >= 0 && time > timeBefore)) {
+                if (affectedSamples >= 0) {
+                    affectedSamples++;
+                }
+                return false;
+            }
+            return true;
         }
-        return total;
+
+        void print() {
+            System.out.printf("  %s: affected samples %s, collection time %s%n", bean.getName(),
+                    affectedSamples < 0 ? "n/a" : affectedSamples, millis < 0 ? "n/a" : millis + " ms");
+        }
     }
 
     private long convertOnce(boolean measured) throws InvalidFormatException {
@@ -193,24 +233,20 @@ public class TableConversionBenchmark {
             main.addParagraphOfText("prefix " + i);
         }
 
-        long timeBefore = gcTotal(GarbageCollectorMXBean::getCollectionTime);
-        long before = gcTotal(GarbageCollectorMXBean::getCollectionCount);
+        for (var collector : collectors) {
+            collector.start();
+        }
         long start = System.nanoTime();
         converter.convert(html, document);
         long elapsed = System.nanoTime() - start;
-        long after = gcTotal(GarbageCollectorMXBean::getCollectionCount);
-        long timeAfter = gcTotal(GarbageCollectorMXBean::getCollectionTime);
 
         if (measured) {
-            if (before < 0 || after < 0) {
-                samplesWithGc = -1;
-            } else if (after > before && samplesWithGc >= 0) {
-                samplesWithGc++;
+            boolean noGc = !collectors.isEmpty();
+            for (var collector : collectors) {
+                noGc &= collector.finishWithoutGc();
             }
-            if (timeBefore < 0 || timeAfter < timeBefore) {
-                gcMillis = -1;
-            } else if (gcMillis >= 0) {
-                gcMillis += timeAfter - timeBefore;
+            if (noGc) {
+                samplesWithoutGc[withoutGc++] = elapsed;
             }
         }
         validate(Texts.of(document).blocks());
