@@ -11,28 +11,45 @@ final class BenchmarkWarmup {
     private int size;
     private int stableWindows;
     private double previousMedian = Double.NaN;
+    private double referenceMedian = Double.NaN;
 
-    void record(long nanos, boolean withoutGc) {
-        if (withoutGc) {
+    void record(long nanos, boolean usable) {
+        if (usable) {
             samples[size++] = nanos;
         }
         if (++rounds % WINDOW != 0) {
             return;
         }
-        if (size == 0) {
-            // No evidence of stability in this window. Start a fresh comparison.
+        if (size < 3) {
+            // A minority of the window cannot establish stability.
             previousMedian = Double.NaN;
             stableWindows = 0;
+            size = 0;
             return;
         }
         Arrays.sort(samples, 0, size);
-        double median = (samples[(size - 1) / 2] + (double) samples[size / 2]) / 2;
+        double median = percentile(samples, size, 0.5);
         size = 0;
-        if (!Double.isNaN(previousMedian)) {
-            double tolerance = Math.max(previousMedian * 0.10, 20_000);
-            stableWindows = Math.abs(median - previousMedian) <= tolerance ? stableWindows + 1 : 0;
+        // Also compare with the start of the streak to catch gradual drift.
+        if (closeTo(median, previousMedian) && closeTo(median, referenceMedian)) {
+            stableWindows++;
+        } else {
+            referenceMedian = median;
+            stableWindows = 0;
         }
         previousMedian = median;
+    }
+
+    private static boolean closeTo(double median, double reference) {
+        return Math.abs(median - reference) <= Math.max(reference * 0.10, 20_000);
+    }
+
+    // Interpolate within the populated part of a sorted buffer.
+    static double percentile(long[] sorted, int length, double fraction) {
+        double index = fraction * (length - 1);
+        long lower = sorted[(int) index];
+        long upper = sorted[(int) Math.ceil(index)];
+        return lower + (upper - lower) * (index - (int) index);
     }
 
     boolean stable() {

@@ -12,8 +12,9 @@
 
 Run from the repository root with a POSIX shell and **JDK 11 or later**.
 Use Git for a checkout and install Maven if the converter has no executable
-`mvnw`. Set `JAVA_HOME` to choose a JDK. Otherwise the script finds the JDK
-behind `java` on `PATH` and uses it for Maven, `javac` and the benchmark.
+`mvnw`. Maven prints its version in the build log. Set `JAVA_HOME` to choose a JDK.
+Otherwise the script finds the JDK behind `java` on `PATH` and uses it for Maven,
+`javac` and the benchmark.
 
 ```sh
 ./scripts/table_benchmark.sh
@@ -27,8 +28,8 @@ including `maven-dependency-plugin:3.7.0`, in its local cache.
 The benchmark stays out of the library JAR. The benchmark workflow checks the
 current revision on Java 11 under Linux and Windows (Git Bash). Both jobs test
 invalid arguments, all six cases and the warmup rule with synthetic timings.
-Linux also checks conversion with `v2.0.0`, rejection of `v1.0.0`, dirty labels
-and JVM options. There are no speed thresholds.
+Linux also checks conversion with `v2.0.0`, rejection of `v1.0.0`, revision
+labels, JVM options and failures for broken converters. There are no speed thresholds.
 
 ## Compare revisions
 
@@ -59,9 +60,10 @@ inputs copied for Maven (`src/main/`, `pom.xml`, `.mvn/` and `mvnw`).
 `Benchmark scripts` covers `table_benchmark.sh`, `TableConversionBenchmark.java`
 and `BenchmarkWarmup.java`. Tracked changes, untracked files and ignored inputs
 add `-dirty` to the corresponding label. Converter symlinks are copied by value
-and mark the build dirty because Git tracks only the link. The build and
-revision check both omit `.DS_Store`, `*.swp`, `*.swo` and `*~`. A source
-archive outside Git gets the label `unknown`.
+and mark the build dirty because Git tracks only the link. Broken links stop the
+build. The build and revision check both omit `.DS_Store`, `*.swp`, `*.swo` and
+`*~`. A source archive or a repository without commits gets the label `unknown`.
+A parent repository supplies the revision only if it tracks the project's inputs.
 
 ## What the numbers mean
 
@@ -75,16 +77,20 @@ It allows at most one empty paragraph after the table. Failure indices start at 
 
 `BENCHMARK_JAVA_OPTS` replaces the default `-Xms512m -Xmx512m` with a whitespace-separated
 list of JVM options. Set `BENCHMARK_JAVA_OPTS=''` to use the JVM's own heap defaults.
-The benchmark JVM ignores `JAVA_OPTS`, `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` and
-`_JAVA_OPTIONS`. The output includes the effective JVM arguments and collector names.
+The benchmark JVM and its startup checks ignore `JAVA_OPTS`, `JDK_JAVA_OPTIONS`,
+`JAVA_TOOL_OPTIONS` and `_JAVA_OPTIONS`. Maven still inherits these variables for
+settings such as proxies and truststores. The output includes the effective
+benchmark JVM arguments and collector names.
 
 - The benchmark shuffles cases with a fixed seed and restarts the sequence for
   measurements. By default it warms up for 30 to 90 rounds. Each group of five
-  rounds contributes a median per case using only samples without observed GC.
-  The first group sets a reference. A group without usable samples resets it.
-  All six changes between consecutive groups must stay
-  within the larger of 10% of the previous median and 20 µs for two consecutive
-  comparisons. If this hasn't happened by round 90, the log shows
+  rounds needs at least three samples without observed GC per case to compute
+  a median. Fewer samples break that case's streak. If GC counters are
+  unavailable, the benchmark reports this and uses all samples for warmup.
+  For two consecutive groups, all six medians must stay close to both the
+  previous group's median and the median at the start of the streak. Each
+  comparison allows the larger of 10% of its reference value and 20 µs.
+  If this hasn't happened by round 90, the log shows
   `Warmup: adaptive (not stable)`. Set `-Dbenchmark.warmups=N` for a fixed count
   from 1 to 100,000.
 - Each case gets 21 measurements by default. Set `-Dbenchmark.measurements=N` for

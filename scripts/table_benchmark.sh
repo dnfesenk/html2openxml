@@ -7,13 +7,24 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ -z "$1" ]; }; then
   exit 2
 fi
 
-# A converter can also live in a subdirectory of a larger Git checkout.
+# A nested project belongs to the parent repository only if it tracks our inputs.
 revision() {
-  if [ ! -e .git ] && ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if [ ! -e .git ]; then
+    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      echo unknown
+      return
+    fi
+    tracked=$(git ls-files -- "$@") || return
+    if [ -z "$tracked" ]; then
+      echo unknown
+      return
+    fi
+  fi
+  commit=$(git rev-parse --verify --quiet HEAD) || {
+    [ "$?" -eq 1 ] || return 1
     echo unknown
     return
-  fi
-  commit=$(git rev-parse --verify HEAD) || return
+  }
   changes=$(git status --porcelain --untracked-files=all --ignored=traditional -- "$@" \
     ':(exclude)**/.DS_Store' ':(exclude)**/*.swp' ':(exclude)**/*.swo' ':(exclude)**/*~') || return
   if [ -n "$changes" ]; then
@@ -35,7 +46,9 @@ if [ ! -f pom.xml ] || [ ! -d src/main ]; then
 fi
 # Avoid resolving the legacy release's build extensions, even offline. The
 # benchmark compilation below checks the actual APIs for other POM layouts.
-if tr -d '[:space:]' < pom.xml | sed 's/<properties>.*//;s/<dependencies>.*//;s/<build>.*//' | grep -q '<version>1\.'; then
+if tr -d '[:space:]' < pom.xml |
+    sed -E 's/<!--([^-]|-[^-])*-->//g; s#<parent>.*</parent>##; s/<(properties|dependencies|build)>.*//' |
+    grep -q '<version>1\.'; then
   echo "This benchmark requires html2openxml v2.x with docx4j Texts. Version 1.x is unsupported." >&2
   exit 2
 fi
@@ -59,9 +72,13 @@ for option do
   fi
 done
 
-# Validate the same options and environment that the benchmark JVM will use.
-unset JAVA_OPTS JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
-if ! settings=$("${JAVA_HOME:+$JAVA_HOME/bin/}java" -XshowSettings:properties -version 2>&1); then
+# Maven may need inherited proxy or truststore options. Isolate just the
+# benchmark and its JVM probes without changing the build environment.
+benchmark_java() (
+  unset JAVA_OPTS JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
+  exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" "$@"
+)
+if ! settings=$(benchmark_java -XshowSettings:properties -version 2>&1); then
   echo "Cannot start Java. Set JAVA_HOME to a JDK 11 or later." >&2
   exit 2
 fi
@@ -72,13 +89,16 @@ if ! [ "$spec" -ge 11 ] 2>/dev/null; then
 fi
 if [ -z "${JAVA_HOME:-}" ]; then
   JAVA_HOME=$(printf '%s\n' "$settings" | sed -n 's/^ *java\.home = //p' | tr -d '\r')
+  if command -v cygpath >/dev/null 2>&1; then
+    JAVA_HOME=$(cygpath -u "$JAVA_HOME")
+  fi
 fi
 if [ -z "$JAVA_HOME" ] || [ ! -x "$JAVA_HOME/bin/javac" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
   echo "Set JAVA_HOME to a JDK 11 or later (found '$JAVA_HOME')." >&2
   exit 2
 fi
 export JAVA_HOME
-if ! "$JAVA_HOME/bin/java" "$@" -version >/dev/null 2>&1; then
+if ! benchmark_java "$@" -version >/dev/null 2>&1; then
   echo "Cannot start Java with BENCHMARK_JAVA_OPTS='$options'" >&2
   exit 2
 fi
@@ -108,6 +128,10 @@ copy_converter() {
     # Git tracks a link's destination string, not the contents copied through it.
     links=$(find "$entry" -type l -print -quit)
     if [ -n "$links" ]; then
+      if ! broken=$(find -L "$entry" -type l -print -quit) || [ -n "$broken" ]; then
+        echo "Cannot resolve converter symlink: ${broken:-$entry}" >&2
+        exit 2
+      fi
       case "$converter" in unknown|*-dirty) ;; *) converter="$converter-dirty" ;; esac
     fi
     cp -RL "$entry" "$work/$entry"
@@ -119,6 +143,9 @@ cp "$root/scripts/TableConversionBenchmark.java" "$root/scripts/BenchmarkWarmup.
 maven=mvn
 if [ -x "$work/mvnw" ]; then
   maven=./mvnw
+elif ! command -v mvn >/dev/null 2>&1; then
+  echo "Maven is missing. Install mvn on PATH or provide an executable mvnw in the converter checkout." >&2
+  exit 127
 fi
 
 # Leave the build directory before the exit trap removes it, including on Windows.
@@ -131,13 +158,13 @@ fi
     org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath \
     -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt "-Dmdep.pathSeparator=$sep"; then
     echo "Maven build failed. Check the error above, the converter revision (v2.x required) and the offline cache." >&2
-    exit 2
+    exit 1
   fi
 
   classpath="target/classes$sep$(cat target/runtime-classpath.txt)"
   if ! "$JAVA_HOME/bin/javac" -version -cp "$classpath" -d target/benchmark BenchmarkWarmup.java TableConversionBenchmark.java; then
     echo "Benchmark compilation failed. If APIs are missing, check for the v2.x append API and docx4j Texts/TextBlock." >&2
-    exit 2
+    exit 1
   fi
-  "$JAVA_HOME/bin/java" "$@" -cp "target/benchmark$sep$classpath" TableConversionBenchmark "$converter"
+  benchmark_java "$@" -cp "target/benchmark$sep$classpath" TableConversionBenchmark "$converter"
 )

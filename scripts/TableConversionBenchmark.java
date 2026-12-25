@@ -21,6 +21,8 @@ public class TableConversionBenchmark {
     private static final int SHUFFLE_SEED = 26;
     private static final int MAX_ROUNDS = 100_000;
     private static final List<GarbageCollectorMXBean> COLLECTORS = ManagementFactory.getGarbageCollectorMXBeans();
+    private static final boolean GC_COUNTS_AVAILABLE = !COLLECTORS.isEmpty()
+            && COLLECTORS.stream().allMatch(bean -> bean.getCollectionCount() >= 0);
 
     private final int rows;
     private final int prefixSize;
@@ -44,12 +46,12 @@ public class TableConversionBenchmark {
     }
 
     public static void main(String[] args) throws InvalidFormatException {
-        if (args.length != 1 || args[0].isBlank()) {
-            throw new IllegalArgumentException("Pass the Git commit being benchmarked");
-        }
         int measurements;
         int warmupLimit;
         try {
+            if (args.length != 1 || args[0].isBlank()) {
+                throw new IllegalArgumentException("Usage: TableConversionBenchmark <commit>");
+            }
             measurements = rounds("benchmark.measurements", 21, 5);
             warmupLimit = rounds("benchmark.warmups", BenchmarkWarmup.MAX_ROUNDS, 1);
         } catch (IllegalArgumentException e) {
@@ -60,7 +62,7 @@ public class TableConversionBenchmark {
         System.out.println("Commit: " + args[0]);
         System.out.println("JDK: " + System.getProperty("java.vendor") + " " + Runtime.version());
         System.out.println("JVM options: " + ManagementFactory.getRuntimeMXBean().getInputArguments());
-        System.out.printf("OS: %s %s, %s, %d available processors%n", System.getProperty("os.name"),
+        System.out.printf(Locale.ROOT, "OS: %s %s, %s, %d available processors%n", System.getProperty("os.name"),
                 System.getProperty("os.version"), System.getProperty("os.arch"),
                 Runtime.getRuntime().availableProcessors());
         System.out.println("GC: " + COLLECTORS.stream().map(GarbageCollectorMXBean::getName)
@@ -74,7 +76,8 @@ public class TableConversionBenchmark {
         }
 
         int warmups = warmUp(cases, warmupLimit);
-        System.out.printf("Per case: %d warmup%s, %d measurements%n", warmups, warmups == 1 ? "" : "s", measurements);
+        System.out.printf(Locale.ROOT, "Per case: %d warmup%s, %d measurements%n",
+                warmups, warmups == 1 ? "" : "s", measurements);
 
         // Restart the sequence so the measured order is independent of warmup duration.
         var order = new ArrayList<>(cases);
@@ -110,7 +113,7 @@ public class TableConversionBenchmark {
                     percentileMs(samples, 0.25), percentileMs(samples, 0.75), percentileMs(samples, 1));
             long[] subset = Arrays.copyOf(benchmark.samplesWithoutGc, benchmark.withoutGc);
             Arrays.sort(subset);
-            System.out.printf("  Median without observed GC (%d/%d): %s%n", subset.length, samples.length,
+            System.out.printf(Locale.ROOT, "  Median without observed GC (%d/%d): %s%n", subset.length, samples.length,
                     subset.length == 0 ? "n/a" : String.format(Locale.ROOT, "%.3f ms", percentileMs(subset, 0.5)));
             for (var collector : benchmark.collectors) {
                 collector.print();
@@ -138,6 +141,9 @@ public class TableConversionBenchmark {
 
     private static int warmUp(List<TableConversionBenchmark> cases, int limit) throws InvalidFormatException {
         boolean adaptive = System.getProperty("benchmark.warmups") == null;
+        if (adaptive && !GC_COUNTS_AVAILABLE) {
+            System.out.println("GC counters unavailable. Adaptive warmup uses all samples.");
+        }
         var order = new ArrayList<>(cases);
         var random = new Random(SHUFFLE_SEED);
         for (int round = 0; round < limit; round++) {
@@ -156,12 +162,8 @@ public class TableConversionBenchmark {
         return limit;
     }
 
-    // Linearly interpolate between adjacent sorted samples, including the middle pair for even counts.
     private static double percentileMs(long[] samples, double fraction) {
-        double index = fraction * (samples.length - 1);
-        long lower = samples[(int) index];
-        long upper = samples[(int) Math.ceil(index)];
-        return (lower + (upper - lower) * (index - (int) index)) / 1_000_000.0;
+        return BenchmarkWarmup.percentile(samples, samples.length, fraction) / 1_000_000.0;
     }
 
     // Cycle and pause counters can overlap. Keep each MXBean's measurements separate.
@@ -203,7 +205,7 @@ public class TableConversionBenchmark {
         }
 
         void print() {
-            System.out.printf("  %s: affected samples %s, collection time %s%n", bean.getName(),
+            System.out.printf(Locale.ROOT, "  %s: affected samples %s, collection time %s%n", bean.getName(),
                     affectedSamples < 0 ? "n/a" : affectedSamples, millis < 0 ? "n/a" : millis + " ms");
         }
     }
@@ -233,7 +235,7 @@ public class TableConversionBenchmark {
                 samplesWithoutGc[withoutGc++] = elapsed;
             }
         } else {
-            warmup.record(elapsed, noGc);
+            warmup.record(elapsed, noGc || !GC_COUNTS_AVAILABLE);
             // Validate each workload before measuring, keeping text extraction out of the sample loop.
             if (round == 0) {
                 validate(Texts.of(document).blocks());
