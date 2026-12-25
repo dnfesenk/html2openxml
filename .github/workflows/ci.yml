@@ -58,6 +58,10 @@ jobs:
           distribution: temurin
           java-version: '11'
 
+      - name: Test README checks
+        if: matrix.runtime == '17'
+        run: python3 -m unittest discover -s scripts -p 'test_readme_smoke.py'
+
       - name: Compile README with --release 11 and run on Java ${{ matrix.runtime }}
         run: python3 scripts/readme_smoke.py
 

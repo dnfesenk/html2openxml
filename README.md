@@ -31,7 +31,7 @@ The library runs on **Java 11 or later** and is available from
 <!-- CI checks the xml, groovy, and kotlin dependency blocks under ## Installation. -->
 
 For **Maven**, add this dependency to the project's top-level `<dependencies>` in `pom.xml`.
-An entry in `<dependencyManagement>` alone does not add the library to the classpath.
+These snippets assume an existing Java project configured to compile for Java 11 or later.
 
 ```xml
 <dependency>
@@ -55,22 +55,25 @@ dependencies {
 }
 ```
 
-For Kotlin DSL (`build.gradle.kts`), use the same repository configuration and this dependency.
+For Kotlin DSL, add the following to `build.gradle.kts`.
 
 ```kotlin
+repositories {
+    mavenCentral()
+}
+
 dependencies {
     implementation("com.denisfesenko:html2openxml:2.3.0")
 }
 ```
 
-Before upgrading, check the [compatibility notes](CHANGELOG.md) for changes to conversion behavior.
+Before upgrading, check the [changelog](CHANGELOG.md) for compatibility notes.
 
 ## Usage
 
 This example converts the HTML paragraph `<p>Hello, world!</p>` into a Word document.
-Save it as `src/main/java/Main.java` in a fresh project without `module-info.java`,
-because `Main` is in the unnamed (default) package. The library JAR has no module
-descriptor. On the module path, its automatic module name is `html2openxml`.
+Save it as `src/main/java/Main.java` in a new Java project. Because `Main` is in the
+default package, leave out `module-info.java` for this example.
 
 <!-- CI compiles and runs the first Java block under the exact heading ## Usage. -->
 ```java
@@ -96,12 +99,12 @@ public class Main {
 }
 ```
 
-Run `Main` from your IDE or use the command for your build tool with Java 11 or later.
+Using Java 11 or later, run `Main` from your IDE or with your build tool.
 
-- **Maven** — Run `mvn compile exec:java -Dexec.mainClass=Main`.
-- **Gradle** — Apply the `application` plugin in the `plugins` block and run `gradle run`.
-  Set the entry point with `application { mainClass = 'Main' }` in Groovy or
-  `application { mainClass.set("Main") }` in Kotlin DSL.
+- In **Maven**, run `mvn compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java -Dexec.mainClass=Main`.
+- In **Gradle**, apply the `application` plugin in the `plugins` block. Set the entry point
+  with `application { mainClass = 'Main' }` in Groovy or `application { mainClass.set("Main") }`
+  in Kotlin DSL. Then run `./gradlew run` with the wrapper or `gradle run` with a local installation.
 
 On success, the program saves `output.docx` to its working directory. Open it to see one
 editable paragraph that reads **Hello, world!**
@@ -109,9 +112,12 @@ editable paragraph that reads **Hello, world!**
 The example catches `Docx4JException` and prints a stack trace, so the process can exit
 with status 0 even if conversion or saving fails. For automation, let the exception propagate from `main`.
 
+Later Java fragments are illustrative. They use the imports above and assume a method
+that declares `throws Docx4JException`. `InvalidFormatException` is a subclass of `Docx4JException`.
+
 ## Inline CSS
 
-Since 2.1.0, the converter supports inline text styles, including those common in rich text editors.
+Since 2.1.0, the converter supports inline text styles, including styles that rich text editors commonly produce.
 This HTML produces a centered paragraph in 12-point purple text with “emphasis” in bold italics.
 
 ```html
@@ -156,12 +162,6 @@ not supported. Pixel/point sizes are rounded to Word half-points and capped at 3
 `<b>`, `<i>` and `<p align>` instead. The demo supports the formatting described here.
 
 ## Attribute Validation
-
-The remaining Java fragments use the imports from [Usage](#usage) and assume a method
-that declares `throws Docx4JException`, which covers `InvalidFormatException`.
-The handler examples also use `java.util.Map`. For images, import
-`com.denisfesenko.handler.ImageHandler`. For custom tags, import
-`com.denisfesenko.core.TagHandler` and `org.jsoup.nodes.Node`.
 
 Since 2.1.0, the default converter ignores unknown paragraph
 `align` and cell `merge` values while preserving their text and other supported formatting:
@@ -284,8 +284,8 @@ When one dimension is omitted, the aspect ratio is preserved. Without dimensions
 is used at 96 DPI. Images wider than the writable page area are scaled down proportionally.
 The `alt` attribute is stored as the image description.
 
-Images referenced by remote URLs or local paths and images in unsupported formats are
-replaced with their `alt` text. If `alt` is absent, no replacement text is inserted.
+If an image uses a remote URL, a local path, or an unsupported format, the converter
+inserts its `alt` text instead. If `alt` is absent, no replacement text is inserted.
 Malformed Base64, unrecognized image bytes or a MIME type that disagrees with the image data cause
 `IllegalArgumentException`. Failures while embedding a valid image retain their runtime exception,
 or are wrapped in `IllegalStateException` for checked docx4j exceptions.
@@ -302,13 +302,14 @@ checked before decoding. The URI character limit is twice the padded Base64 leng
 byte limit, plus 128 characters for the header. Unsupported sources, including long URLs and paths,
 continue to use `alt` text.
 
-Override either budget by registering an image handler, for example 5 MiB per image and 20 MiB per document:
+Import `java.util.Map` and `com.denisfesenko.handler.ImageHandler` to override the budgets.
+This example allows 5 MiB per image and 20 MiB per document.
 
 ```java
 var converter = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler(5 * 1024 * 1024, 20L * 1024 * 1024)));
 ```
 
-`ImageHandler` is in `com.denisfesenko.handler`; both limits must be positive. The one-argument
+Both limits must be positive. The one-argument
 constructor changes only the per-image limit and keeps the default document budget.
 Oversized inputs raise `IllegalArgumentException`.
 
@@ -318,7 +319,9 @@ The tag name `html2openxml-inherited-style` is reserved for internal cell-style 
 cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
 without invoking user handlers for `div` or re-running handlers from outside a table.
 
-You can extend the functionality of **html2openxml** by implementing your own custom tag handlers. Simply implement the `TagHandler` interface and register your handler with the `HtmlToOpenXMLConverter`:
+Import `java.util.Map`, `com.denisfesenko.core.TagHandler`, and `org.jsoup.nodes.Node`.
+Implement `TagHandler` and register it with the converter.
+
 ```java
 TagHandler customTagHandler = new TagHandler() {
     @Override
@@ -336,7 +339,9 @@ HtmlToOpenXMLConverter converter = new HtmlToOpenXMLConverter(Map.of("custom-tag
 ```
 Legacy repeatable handlers run once per text node, including when the same handler is registered for nested tags.
 For example, converting `<custom-tag>Hello</custom-tag>` calls `customTagHandler.handleTag`
-once for the text node `Hello`.
+once with the `TextNode` containing `Hello`. The
+[regression test](src/test/java/com/denisfesenko/converter/ConversionRegressionTest.java)
+`legacyCustomHandlerRunsOncePerTextNodeInsideNestedTags` covers nested tags.
 
 Handlers that need inherited properties can override `handleTag(Node, List<Node>, WordprocessingMLPackage)`;
 the source elements are provided from outermost to innermost.
@@ -344,11 +349,11 @@ the source elements are provided from outermost to innermost.
 ## Limitations
 
 The converter supports a [subset of HTML](#supported-html-elements) and
-[inline CSS](#inline-css). External stylesheets and browser layout features such as
-CSS positioning and flexbox are unsupported.
+[inline CSS](#inline-css). Only inline `style` attributes supply CSS. The converter ignores
+`<style>` blocks, class and ID selectors, and external stylesheets. CSS positioning and
+flexbox are unsupported.
 
-[Images](#images) must be embedded as Base64 data URIs. For supported formats,
-malformed Base64, mismatched image data, and oversized inputs raise `IllegalArgumentException`.
+[Images](#images) must be embedded as Base64 data URIs.
 
 Use [custom tag handlers](#custom-tag-handlers) to add support for custom markup.
 

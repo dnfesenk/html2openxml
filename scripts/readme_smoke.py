@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Compile the actual README Usage example for Java 11 and execute the packaged library."""
+"""Verify installation coordinates, Java 11 bytecode, the Usage example and DOCX output."""
 
 import os
+from datetime import datetime
 from pathlib import Path
 import re
 import struct
@@ -11,64 +12,105 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
-def section(readme, heading):
-    pattern = rf"^## {re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)"
-    match = re.search(pattern, readme, re.MULTILINE | re.DOTALL)
-    if not match:
+def fenced_blocks(readme, heading):
+    """Read fenced examples under a level-two heading, ignoring headings in code."""
+    active = False
+    fence = None
+    result = []
+    for line in readme.splitlines():
+        if fence:
+            closing = line.rstrip().lstrip(" ")
+            if closing.startswith(fence) and not closing.strip(fence[0]) and not line.startswith("    "):
+                if active:
+                    result.append((language, "\n".join(lines) + "\n"))
+                fence = None
+            else:
+                lines.append(line)
+            continue
+
+        opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line)
+        if opening:
+            fence, info = opening.groups()
+            language = info.partition("{")[0].lower().split()
+            language = language[0] if language else ""
+            lines = []
+        elif re.match(r"^##?\s", line):
+            if active:
+                break
+            active = line.rstrip() == f"## {heading}"
+    if fence:
+        raise RuntimeError(f"Unclosed code fence while reading README {heading}")
+    if not active:
         raise RuntimeError(f"README {heading} section not found")
-    return match.group(1)
+    return result
 
 
-def blocks(content, language):
-    pattern = rf"^```{language}[ \t]*\n(.*?)^```[ \t]*$"
-    return re.findall(pattern, content, re.MULTILINE | re.DOTALL)
+def release_version(changelog, version):
+    pattern = r"^## (?:\[v?(\d+\.\d+\.\d+)\]|v?(\d+\.\d+\.\d+)) +[—-] +(\d{4}-\d{2}-\d{2})[ \t]*$"
+    releases = []
+    for linked, plain, date in re.findall(pattern, changelog, re.MULTILINE):
+        try:
+            datetime.strptime(date, "%Y-%m-%d")
+        except ValueError as error:
+            raise RuntimeError(f"Invalid changelog date {date}") from error
+        releases.append(linked or plain)
+    if not releases:
+        raise RuntimeError("CHANGELOG.md needs a dated release heading")
+
+    def numbers(value):
+        return tuple(map(int, value.split(".")))
+
+    latest = max(releases, key=numbers)
+    snapshot = re.fullmatch(r"(\d+\.\d+\.\d+)-SNAPSHOT", version)
+    if snapshot:
+        if numbers(snapshot[1]) <= numbers(latest):
+            raise RuntimeError(f"Snapshot {version} must be newer than {latest}")
+    elif version != latest:
+        raise RuntimeError(f"Expected POM version {version} to match dated release {latest}")
+    return latest
 
 
 def check_installation(readme, changelog, group, artifact, version):
-    installation = section(readme, "Installation")
-    releases = re.findall(r"^## (\d+\.\d+\.\d+)(?=\s|$)", changelog, re.MULTILINE)
-    if not releases:
-        raise RuntimeError("CHANGELOG.md needs a stable release heading")
-    # Development builds keep pointing readers at the latest stable release.
-    if re.fullmatch(r"\d+\.\d+\.\d+", version) and version != releases[0]:
-        raise RuntimeError(f"Expected latest CHANGELOG.md release to be {version}")
-    expected = (group, artifact, releases[0])
-    dependencies = blocks(installation, "xml")
-    if len(dependencies) != 1:
-        raise RuntimeError("Expected one Maven dependency block under Installation")
-    xml = ET.fromstring(dependencies[0])
-    if xml.tag != "dependency" or xml.findall(".//dependency"):
-        raise RuntimeError("Expected a single Maven dependency")
-    for key, value in zip(("groupId", "artifactId", "version"), expected):
-        if [node.text for node in xml.findall(key)] != [value]:
-            raise RuntimeError(f"Expected Maven {key} {value} in README")
+    examples = fenced_blocks(readme, "Installation")
+    if sorted(lang for lang, _ in examples) != ["groovy", "kotlin", "xml"]:
+        raise RuntimeError("Expected exactly one xml, groovy and kotlin installation example")
+    examples = dict(examples)
+    release = release_version(changelog, version)
+    try:
+        xml = ET.fromstring(examples["xml"].strip())
+    except ET.ParseError as error:
+        raise RuntimeError(f"Invalid README Maven dependency XML: {error}") from error
+    expected = {"groupId": group, "artifactId": artifact, "version": release}
+    if xml.tag != "dependency" or sorted(child.tag for child in xml) != sorted(expected):
+        raise RuntimeError("Expected only groupId, artifactId and version in Maven dependency")
+    for child in xml:
+        if len(child) or (child.text or "").strip() != expected[child.tag]:
+            raise RuntimeError(f"Unexpected Maven {child.tag} in README")
 
-    coordinate = ":".join(expected)
-    for language, expected_line in (
+    coordinate = f"{group}:{artifact}:{release}"
+    for language, declaration in (
         ("groovy", f"implementation '{coordinate}'"),
         ("kotlin", f'implementation("{coordinate}")'),
     ):
-        declarations = [
-            line.strip()
-            for block in blocks(installation, language)
-            for line in block.splitlines()
-            if line.strip().startswith("implementation")
-        ]
-        if declarations != [expected_line]:
-            raise RuntimeError(f"Expected one {language} declaration: {expected_line}")
+        block = examples[language]
+        if not re.search(r"(?m)^\s*repositories\s*\{\s*mavenCentral\(\)\s*}", block):
+            raise RuntimeError(f"Missing Maven Central repository in {language} example")
+        lines = [line.strip() for line in block.splitlines() if line.strip().startswith("implementation")]
+        if block.count(f"{group}:{artifact}:") != 1 or lines != [declaration]:
+            raise RuntimeError(f"Expected one {language} declaration: {declaration}")
 
 
 def main():
     root = Path(__file__).resolve().parent.parent
     readme = (root / "README.md").read_text(encoding="utf-8")
-    examples = blocks(section(readme, "Usage"), "java")
+    examples = [code for lang, code in fenced_blocks(readme, "Usage") if lang == "java"]
     if not examples:
         raise RuntimeError("README Usage Java example not found")
 
     pom = ET.parse(root / "pom.xml").getroot()
     coordinates = []
     for key in ("groupId", "artifactId", "version"):
-        value = pom.findtext(f"{{http://maven.apache.org/POM/4.0.0}}{key}", "").strip()
+        value = pom.findtext(f"{{*}}{key}", "").strip()
         if not value:
             raise RuntimeError(f"Expected an explicit project {key} in pom.xml")
         coordinates.append(value)
@@ -110,13 +152,13 @@ def main():
             document = ET.fromstring(archive.read("word/document.xml"))
         word_ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
         # Usage promises one editable paragraph, including no extra blank paragraphs.
-        paragraphs = document.findall(".//w:p", word_ns)
-        if len(paragraphs) != 1:
-            raise RuntimeError(f"Expected one DOCX paragraph, found {len(paragraphs)}")
+        paragraphs = document.findall("w:body/w:p", word_ns)
+        if len(paragraphs) != 1 or len(document.findall(".//w:p", word_ns)) != 1:
+            raise RuntimeError("Expected a single top-level DOCX paragraph")
         text = "".join(node.text or "" for node in document.findall(".//w:t", word_ns))
         if text != "Hello, world!":
             raise RuntimeError(f"Unexpected DOCX text: {text!r}")
-    print("PASS: library bytecode <= 55; README compiles with --release 11 and produces a readable DOCX")
+    print("PASS: installation coordinates and changelog, bytecode <= 55, Java 11 compilation and DOCX content")
 
 
 if __name__ == "__main__":
