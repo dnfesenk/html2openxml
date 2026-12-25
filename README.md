@@ -1,19 +1,37 @@
 # html2openxml
 
-Convert HTML to editable Word documents (`.docx`) in Java. In Word, you can navigate by
-heading, renumber lists, follow links and edit table cells.
+Convert HTML to editable Word documents (`.docx`) in Java. In the converted document,
+you can navigate by heading, renumber lists, follow links, and edit table cells.
+The converter uses [jsoup](https://jsoup.org/) to parse HTML and [docx4j](https://www.docx4java.org/)
+to create Word documents.
 
-[Try the live demo](https://html2openxml-demo.herokuapp.com/) to edit sample HTML and download the DOCX.
+[Try the live demo](https://html2openxml-demo.herokuapp.com/) to edit sample HTML and download the resulting `.docx` file.
 
 [![Maven Central](https://img.shields.io/maven-central/v/com.denisfesenko/html2openxml)](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml)
 [![CI](https://github.com/dnfesenk/html2openxml/actions/workflows/ci.yml/badge.svg)](https://github.com/dnfesenk/html2openxml/actions/workflows/ci.yml)
+
+## Table of Contents
+
+- [Installation](#installation)
+- [Usage](#usage)
+- [Inline CSS](#inline-css)
+- [Attribute Validation](#attribute-validation)
+- [Supported HTML Elements](#supported-html-elements)
+- [Images](#images)
+- [Custom Tag Handlers](#custom-tag-handlers)
+- [Limitations](#limitations)
+- [Contributing](#contributing)
+- [License](#license)
 
 ## Installation
 
 The library runs on **Java 11 or later** and is available from
 [Maven Central](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml).
 
-For **Maven**, add this dependency inside `<dependencies>` in `pom.xml`.
+Before upgrading, check the [compatibility notes](CHANGELOG.md) for changes to conversion behavior.
+
+For **Maven**, add this dependency to the project's top-level `<dependencies>` in `pom.xml`.
+An entry in `<dependencyManagement>` alone does not add the library to the classpath.
 
 ```xml
 <dependency>
@@ -23,7 +41,9 @@ For **Maven**, add this dependency inside `<dependencies>` in `pom.xml`.
 </dependency>
 ```
 
-For **Gradle** (Groovy), add the dependency to `build.gradle`.
+For **Gradle**, add Maven Central and the dependency to `build.gradle` (Groovy).
+If you manage repositories in `settings.gradle` or `settings.gradle.kts`, configure
+`mavenCentral()` there and omit the project-level `repositories` block.
 
 ```groovy
 repositories {
@@ -35,11 +55,22 @@ dependencies {
 }
 ```
 
+For Kotlin DSL (`build.gradle.kts`), use the same repository configuration and this dependency.
+
+```kotlin
+dependencies {
+    implementation("com.denisfesenko:html2openxml:2.3.0")
+}
+```
+
 ## Usage
 
-Save this example as `src/main/java/Main.java` in your project and run `Main` from your IDE.
+Use a fresh Java project without `module-info.java` because `Main` uses the unnamed package.
+Save the example as `src/main/java/Main.java`. Run `Main` from your IDE or, in a Maven
+project configured for Java 11 or later, run `mvn compile exec:java -Dexec.mainClass=Main`.
 It converts the HTML paragraph `<p>Hello, world!</p>` into a Word document.
 
+<!-- CI compiles and runs the first Java block under the exact heading ## Usage. -->
 ```java
 import com.denisfesenko.converter.HtmlToOpenXMLConverter;
 import org.docx4j.openpackaging.exceptions.Docx4JException;
@@ -63,26 +94,15 @@ public class Main {
 }
 ```
 
-Open `output.docx` in the program's working directory. It contains one editable paragraph
-that reads **Hello, world!**
+On success, the program saves `output.docx` to its working directory. Open it to see one
+editable paragraph that reads **Hello, world!**
 
-## Table of Contents
-
-- [Installation](#installation)
-- [Usage](#usage)
-- [Inline CSS](#inline-css)
-- [Attribute Validation](#attribute-validation)
-- [Supported HTML Elements](#supported-html-elements)
-- [Images](#images)
-- [Custom Tag Handlers](#custom-tag-handlers)
-- [Limitations](#limitations)
-- [Compatibility notes and release history](CHANGELOG.md)
-- [Contributing](#contributing)
-- [License](#license)
+The example catches `Docx4JException` and prints a stack trace, so it can exit successfully
+even if conversion or saving fails. For automation, let the exception propagate from `main`.
 
 ## Inline CSS
 
-The converter has supported inline styles from rich text editors since 2.1.0.
+Since 2.1.0, the converter supports inline text styles, including those common in rich text editors.
 This HTML produces a centered paragraph in 12-point purple text with “emphasis” in bold italics.
 
 ```html
@@ -128,6 +148,9 @@ not supported. Pixel/point sizes are rounded to Word half-points and capped at 3
 
 ## Attribute Validation
 
+The following fragments assume the imports from [Usage](#usage) and a method that declares
+`throws Docx4JException` to cover `InvalidFormatException`.
+
 **Since 2.1.0**, the default converter ignores unknown paragraph
 `align` and cell `merge` values while preserving their text and other supported formatting:
 
@@ -141,7 +164,7 @@ To retain the validation behavior of 2.0.x, enable strict validation. Converting
 
 ```java
 var converter = new HtmlToOpenXMLConverter(true); // strictValidation
-// Unknown align or merge values raise IllegalArgumentException.
+converter.convert("<p align='middle'>Text</p>"); // throws IllegalArgumentException
 ```
 
 Custom handlers can be combined with either mode using
@@ -299,26 +322,27 @@ TagHandler customTagHandler = new TagHandler() {
 HtmlToOpenXMLConverter converter = new HtmlToOpenXMLConverter(Map.of("custom-tag", customTagHandler));
 ```
 Legacy repeatable handlers run once per text node, including when the same handler is registered for nested tags.
-Handlers that need inherited properties can override `handleTag(Node, List<Node>, WordprocessingMLPackage)`;
-the source elements are provided from outermost to innermost.
-
 For example, converting `<custom-tag>Hello</custom-tag>` calls `customTagHandler.handleTag`
 once for the text node `Hello`.
 
+Handlers that need inherited properties can override `handleTag(Node, List<Node>, WordprocessingMLPackage)`;
+the source elements are provided from outermost to innermost.
+
 ## Limitations
 
-The converter uses [jsoup](https://jsoup.org/) to parse HTML and [docx4j](https://www.docx4java.org/)
-to create Word documents. It supports a [subset of HTML](#supported-html-elements) and
+The converter supports a [subset of HTML](#supported-html-elements) and
 [inline CSS](#inline-css). External stylesheets and browser page layout are unsupported.
-[Images](#images) must be embedded as Base64 data URIs. Remote URLs and local paths fall back to alt text.
+[Images](#images) must be embedded as Base64 data URIs. Images from remote URLs,
+local paths, or unsupported formats are replaced with their `alt` text. If `alt` is absent,
+no replacement text is inserted.
 
-Before upgrading, check the [compatibility notes](CHANGELOG.md) for changes to conversion behavior.
+Use [custom tag handlers](#custom-tag-handlers) to add support for custom markup.
 
 ## Contributing
 
 Use **JDK 17 or later** to build from source and run the tests. See the contributor guide
-for [local checks and continuous integration](CONTRIBUTING.md#continuous-integration)
-and [publishing releases](CONTRIBUTING.md#publishing).
+for [local checks](CONTRIBUTING.md#local-checks), [continuous integration](CONTRIBUTING.md#continuous-integration),
+and [publishing releases](CONTRIBUTING.md#publishing-maintainers).
 
 ## License
 

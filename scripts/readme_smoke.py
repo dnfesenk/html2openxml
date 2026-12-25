@@ -25,6 +25,21 @@ def main():
     pom = ET.parse(root / "pom.xml").getroot()
     artifact = pom.findtext("m:artifactId", namespaces=ns)
     version = pom.findtext("m:version", namespaces=ns)
+    if not version.endswith("-SNAPSHOT"):
+        group = pom.findtext("m:groupId", namespaces=ns)
+        installation = readme.partition("## Installation\n")[2].partition("## Usage\n")[0]
+        dependency = re.search(r"^```xml\n(.*?)^```", installation, re.MULTILINE | re.DOTALL)
+        if not dependency:
+            raise RuntimeError("README Maven dependency not found")
+        xml = ET.fromstring(dependency.group(1))
+        coordinates = (group, artifact, version)
+        if tuple(xml.findtext(key) for key in ("groupId", "artifactId", "version")) != coordinates:
+            raise RuntimeError("README Maven dependency differs from pom.xml")
+        for language in ("groovy", "kotlin"):
+            block = installation.partition(f"```{language}\n")[2].partition("```")[0]
+            if ":".join(coordinates) not in re.findall(r"""['"]([^'"]+)['"]""", block):
+                raise RuntimeError(f"README {language} dependency differs from pom.xml")
+
     jar = root / "target" / f"{artifact}-{version}.jar"
     classpath_file = root / "target" / "runtime-classpath.txt"
     if not jar.is_file() or not classpath_file.is_file():
@@ -54,10 +69,13 @@ def main():
                         "-d", work, str(source)], check=True)
         subprocess.run([java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath)),
                         "Main"], cwd=work, check=True)
-        # The README catches Docx4JException, so exit code alone cannot detect a failed save.
+        # A caught Docx4JException can leave the process exit code at zero.
         with zipfile.ZipFile(work_dir / "output.docx") as archive:
             document = ET.fromstring(archive.read("word/document.xml"))
         word_ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        paragraphs = document.findall(".//w:p", word_ns)
+        if len(paragraphs) != 1:
+            raise RuntimeError(f"Expected one DOCX paragraph, found {len(paragraphs)}")
         text = "".join(node.text or "" for node in document.findall(".//w:t", word_ns))
         if text != "Hello, world!":
             raise RuntimeError(f"Unexpected DOCX text: {text!r}")
