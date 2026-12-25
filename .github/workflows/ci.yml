@@ -61,6 +61,12 @@ jobs:
       - name: Compile README with --release 11 and run on Java ${{ matrix.runtime }}
         run: python3 scripts/readme_smoke.py
 
+      - name: Compile the optional table benchmark without running it
+        if: matrix.runtime == '11'
+        run: >-
+          javac --release 11 -cp "target/classes:$(cat target/runtime-classpath.txt)"
+          -d target/benchmark scripts/TableConversionBenchmark.java
+
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
