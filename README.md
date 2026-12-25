@@ -28,10 +28,14 @@ to create Word documents.
 The library runs on **Java 11 or later** and is available from
 [Maven Central](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml).
 
+The snippets assume an existing Java project. For Java 11, set
+`<maven.compiler.release>11</maven.compiler.release>` in Maven's `<properties>`
+with Maven Compiler Plugin 3.6 or later. In Gradle, apply the Java plugin and use
+`java { toolchain { languageVersion.set(JavaLanguageVersion.of(11)) } }`.
+
 <!-- CI checks the xml, groovy, and kotlin dependency blocks under ## Installation. -->
 
 For **Maven**, add this dependency to the project's top-level `<dependencies>` in `pom.xml`.
-These snippets assume an existing Java project configured to compile for Java 11 or later.
 
 ```xml
 <dependency>
@@ -41,7 +45,7 @@ These snippets assume an existing Java project configured to compile for Java 11
 </dependency>
 ```
 
-For **Gradle**, add Maven Central and the dependency to `build.gradle` (Groovy).
+For **Gradle** (Groovy DSL), add Maven Central and the dependency to `build.gradle`.
 If you manage repositories in `settings.gradle` or `settings.gradle.kts`, configure
 `mavenCentral()` there and omit the project-level `repositories` block.
 
@@ -55,7 +59,7 @@ dependencies {
 }
 ```
 
-For Kotlin DSL, add the following to `build.gradle.kts`.
+For **Gradle** (Kotlin DSL), add the following to `build.gradle.kts`.
 
 ```kotlin
 repositories {
@@ -102,9 +106,20 @@ public class Main {
 Using Java 11 or later, run `Main` from your IDE or with your build tool.
 
 - In **Maven**, run `mvn compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java -Dexec.mainClass=Main`.
-- In **Gradle**, apply the `application` plugin in the `plugins` block. Set the entry point
-  with `application { mainClass = 'Main' }` in Groovy or `application { mainClass.set("Main") }`
-  in Kotlin DSL. Then run `./gradlew run` with the wrapper or `gradle run` with a local installation.
+- In **Gradle**, add the following settings to your build script, merging the plugin into
+  any existing `plugins` block. This syntax works in Groovy and Kotlin DSL.
+
+```kotlin
+plugins {
+    id("application")
+}
+
+application {
+    mainClass.set("Main")
+}
+```
+
+Run `./gradlew run` with the Gradle wrapper or `gradle run` with a local installation.
 
 On success, the program saves `output.docx` to its working directory. Open it to see one
 editable paragraph that reads **Hello, world!**
@@ -112,8 +127,8 @@ editable paragraph that reads **Hello, world!**
 The example catches `Docx4JException` and prints a stack trace, so the process can exit
 with status 0 even if conversion or saving fails. For automation, let the exception propagate from `main`.
 
-Later Java fragments are illustrative. They use the imports above and assume a method
-that declares `throws Docx4JException`. `InvalidFormatException` is a subclass of `Docx4JException`.
+The Java snippets in later sections are fragments. They use the imports above and assume
+a method that declares `throws Docx4JException`.
 
 ## Inline CSS
 
@@ -171,8 +186,8 @@ var converter = new HtmlToOpenXMLConverter(); // lenient by default
 var document = converter.convert("<p align='middle'>Text is preserved</p>");
 ```
 
-To retain the validation behavior of 2.0.x, enable strict validation. Converting the same
-`align='middle'` paragraph then throws `IllegalArgumentException`.
+To retain the validation behavior of 2.0.x, enable strict validation. With strict validation,
+converting the same `align='middle'` paragraph throws `IllegalArgumentException`.
 
 ```java
 var converter = new HtmlToOpenXMLConverter(true); // strictValidation
@@ -285,7 +300,7 @@ is used at 96 DPI. Images wider than the writable page area are scaled down prop
 The `alt` attribute is stored as the image description.
 
 If an image uses a remote URL, a local path, or an unsupported format, the converter
-inserts its `alt` text instead. If `alt` is absent, no replacement text is inserted.
+inserts its `alt` text instead. If `alt` is absent, the converter inserts nothing.
 Malformed Base64, unrecognized image bytes or a MIME type that disagrees with the image data cause
 `IllegalArgumentException`. Failures while embedding a valid image retain their runtime exception,
 or are wrapped in `IllegalStateException` for checked docx4j exceptions.
@@ -315,12 +330,8 @@ Oversized inputs raise `IllegalArgumentException`.
 
 ## Custom Tag Handlers
 
-The tag name `html2openxml-inherited-style` is reserved for internal cell-style wrappers and
-cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
-without invoking user handlers for `div` or re-running handlers from outside a table.
-
 Import `java.util.Map`, `com.denisfesenko.core.TagHandler`, and `org.jsoup.nodes.Node`.
-Implement `TagHandler` and register it with the converter.
+Implement `TagHandler` and register your implementation with the converter.
 
 ```java
 TagHandler customTagHandler = new TagHandler() {
@@ -339,12 +350,14 @@ HtmlToOpenXMLConverter converter = new HtmlToOpenXMLConverter(Map.of("custom-tag
 ```
 Legacy repeatable handlers run once per text node, including when the same handler is registered for nested tags.
 For example, converting `<custom-tag>Hello</custom-tag>` calls `customTagHandler.handleTag`
-once with the `TextNode` containing `Hello`. The
-[regression test](src/test/java/com/denisfesenko/converter/ConversionRegressionTest.java)
-`legacyCustomHandlerRunsOncePerTextNodeInsideNestedTags` covers nested tags.
+once with the `TextNode` containing `Hello`.
 
 Handlers that need inherited properties can override `handleTag(Node, List<Node>, WordprocessingMLPackage)`;
 the source elements are provided from outermost to innermost.
+
+The tag name `html2openxml-inherited-style` is reserved for internal cell-style wrappers and
+cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
+without invoking user handlers for `div` or re-running handlers from outside a table.
 
 ## Limitations
 

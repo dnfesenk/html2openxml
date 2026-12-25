@@ -7,19 +7,31 @@ bytecode, but the tests target Java 17 because [JUnit 6](https://junit.org/) req
 
 1. Create a branch from `main`. Keep changes focused and add regression tests for bug fixes.
 2. Update the README and [changelog](CHANGELOG.md) for user-visible changes.
-   Follow the [README example conventions](#what-the-smoke-check-verifies).
+   Follow the [README example conventions](#readme-example-conventions).
 3. Run the [local checks](#local-checks).
 4. Confirm that you can contribute the changes under the project's [MIT license](LICENSE).
 5. In your pull request, link an existing issue, or describe the problem and the expected behavior.
-   Use `Closes #123` only when the change fully resolves the issue. Report results and skipped checks.
+   Use `Closes #123` only when the change fully resolves the issue. Report check results and list any checks you skipped.
+
+## README example conventions
+
+Keep the exact `## Installation` and `## Usage` headings. Installation must contain exactly three fenced examples.
+
+- Use one `xml` block containing a single dependency with only `groupId`, `artifactId`, and `version`.
+- In the `groovy` block, include `mavenCentral()` and one `implementation 'group:artifact:version'`.
+- In the `kotlin` block, include `mavenCentral()` and one `implementation("group:artifact:version")`.
+
+All three examples must use the POM's `groupId` and `artifactId`. The version is the highest dated
+release in the changelog (`## X.Y.Z — YYYY-MM-DD`). An `Unreleased` entry does not count.
+The POM version must match that release or specify a newer `X.Y.Z-SNAPSHOT`.
 
 ## Local checks
 
 Run commands from the repository root. For unit tests alone, run `mvn clean test` on JDK 17 or later.
 
-To run all local checks, replace the JDK paths below with your own. Build on JDK 17 or later,
-then switch to JDK 11 for the [smoke check](scripts/readme_smoke.py). The smoke check requires
-Python 3.8 or later and a JDK that includes `javac`. If `JAVA_HOME` isn't set, the script uses `java` and `javac` from `PATH`.
+Replace the example JDK paths with your own. First run the Python tests for the
+[README checker](scripts/test_readme_smoke.py), then build on JDK 17 or later.
+Run the [smoke check](scripts/readme_smoke.py) with Python 3 and JDK 11 including `javac`.
 
 ### POSIX shell
 
@@ -33,8 +45,8 @@ JAVA_HOME=/path/to/jdk-17 mvn --batch-mode --no-transfer-progress clean verify \
 
 ### Windows PowerShell
 
-These commands have not been tested on Windows. If the Python launcher is unavailable,
-replace `py -3` with `python` and make sure it runs Python 3.8 or later.
+We haven't tested these commands on Windows. If the Python launcher is unavailable,
+replace `py -3` with `python` and make sure it runs Python 3.
 
 ```powershell
 $previousJavaHome = $env:JAVA_HOME
@@ -54,22 +66,17 @@ try {
 
 ### What the smoke check verifies
 
-Keep the exact `## Installation` and `## Usage` headings. Installation has three fenced examples.
+If `JAVA_HOME` is unset, the script uses `java` and `javac` from `PATH`. Set `EXPECTED_JAVA`
+to the intended major version to check both tools. CI sets this variable for each job.
 
-- Use one `xml` block containing a single dependency with only `groupId`, `artifactId`, and `version`.
-- In the `groovy` block, include `mavenCentral()` and one `implementation 'group:artifact:version'`.
-- In the `kotlin` block, include `mavenCentral()` and one `implementation("group:artifact:version")`.
-
-All examples use the POM's `groupId` and `artifactId`. The version is the highest dated
-release in the changelog (`## X.Y.Z — YYYY-MM-DD`). An `Unreleased` entry does not count.
-The POM must match that release or specify a newer `X.Y.Z-SNAPSHOT`.
-
-The script also verifies the packaged library and the first Java block under Usage.
-
-- Every library class has bytecode major version 55 (Java 11) or lower.
+- Base classes in the library and runtime JARs must have bytecode major version 55 (Java 11)
+  or lower. The check skips module descriptors and multi-release overrides.
 - The [Usage example](README.md#usage) compiles with `javac --release 11` and runs in headless
   mode against the packaged JAR and its runtime dependencies. The resulting `output.docx`
   contains exactly one paragraph reading `Hello, world!`.
+
+CI compiles the example directly. The Maven and Gradle launch commands in the README
+remain unverified by CI. Checking availability on Maven Central is a manual release step.
 
 ## Continuous integration
 
@@ -77,11 +84,11 @@ The [workflow](.github/workflows/ci.yml) defines the JDK matrix below. It runs o
 `v*`, and manual triggers. Each job runs `mvn verify`, builds the runtime classpath, and runs
 the smoke check with the JDK listed under **Smoke check runtime**.
 
-| Build JDK | JUnit suite | Smoke check runtime |
-| --- | --- | --- |
-| JDK 17 | Skipped with `-DskipTests` | JDK 11 after the build |
-| JDK 17 | Full suite | JDK 17 |
-| JDK 25 | Full suite | JDK 25 |
+| Python checker tests before Maven | Build JDK | JUnit suite | Smoke check runtime |
+| --- | --- | --- | --- |
+| Skipped | JDK 17 | Skipped with `-DskipTests` | JDK 11 after the build |
+| Full suite | JDK 17 | Full suite | JDK 17 |
+| Skipped | JDK 25 | Full suite | JDK 25 |
 
 ## Publishing (maintainers)
 
@@ -107,16 +114,20 @@ Add this `central` server entry under `<servers>` in `~/.m2/settings.xml`.
 ### Release checklist
 
 1. On a release branch, set the version in `pom.xml`, all three README dependencies, and
-   the dated changelog heading. Run the [local checks](#local-checks). Keep the branch
-   separate from `main` until the artifact is available on Maven Central.
+   the dated changelog heading. Run the [local checks](#local-checks). Don't merge the branch
+   into `main` until the artifact is available on Maven Central.
 2. With JDK 17 or later, run `mvn -Prelease deploy -Dcentral.skipUpload=true -Dgpg.skip=true`.
    Inspect the unsigned bundle at `target/central-publishing/central-bundle.zip`.
 3. Tag the release commit as `vX.Y.Z`, push the tag, and wait for tag CI to pass.
 4. From a clean checkout of that tag, export the token variables and run `mvn -Prelease deploy`
-   to sign and upload the release. Wait for validation. If validation fails, drop the failed
-   deployment in the Portal, fix the cause, and repeat the checks. If the commit changes,
-   use a new version and tag. Leave existing tags intact.
+   to sign and upload the release. Wait for validation.
+   - If validation fails, drop the failed deployment in the Portal and fix the cause.
+     If the fix needs a new commit, use a new version and tag. Remove the abandoned
+     dated heading and move its notes to the new release. Update the POM and README
+     and repeat the checks. Leave existing tags intact.
 5. Because `autoPublish` is disabled, publish manually in the Central Portal after validation.
-   Confirm that Maven Central serves the new version, then merge the release branch into `main`.
+   Verify that Maven Central serves both the POM and JAR before merging. Use a merge commit
+   to preserve the tagged commit, then run `git fetch origin main --tags` and
+   `git merge-base --is-ancestor vX.Y.Z origin/main` to confirm it is on `main`.
 6. In a follow-up change, set the POM to the next development version (`X.Y.Z-SNAPSHOT`).
-   Keep the README on the published version.
+   Leave the README dependencies at the published version.
