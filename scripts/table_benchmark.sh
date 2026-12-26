@@ -31,6 +31,11 @@ revision() {
   echo "$commit"
 }
 
+git_error() {
+  echo "Cannot determine Git revision in $1. Check repository ownership and access." >&2
+  exit 2
+}
+
 invocation=$(pwd -P)
 script=$0
 while [ -L "$script" ]; do
@@ -52,15 +57,18 @@ if [ ! -f pom.xml ] || [ ! -d src/main ]; then
   exit 2
 fi
 harness=$(cd "$root" && revision scripts/table_benchmark.sh scripts/TableConversionBenchmark.java \
-  scripts/BenchmarkWarmup.java scripts/BenchmarkPom.java)
+  scripts/BenchmarkWarmup.java scripts/BenchmarkPom.java) || git_error "$root"
 echo "Benchmark scripts: $harness"
 
-# Reject malformed round counts before spending time on Maven.
+# Java expands @files. Check round counts given directly on the command line here.
 options=${BENCHMARK_JAVA_OPTS-"-Xms512m -Xmx512m"}
 set -- $options
 for option do
   property=${option%%=*}
   case "$property" in
+    -version|--version|-fullversion|-help|--help|-h|'-?'|-X|--help-extra|--dry-run|--list-modules|--validate-modules|-d|--describe-module|-Xshare:dump)
+      echo "BENCHMARK_JAVA_OPTS cannot include $option because it skips the benchmark." >&2
+      exit 2 ;;
     -Dbenchmark.warmups) minimum=1 ;;
     -Dbenchmark.measurements) minimum=5 ;;
     *) continue ;;
@@ -100,17 +108,25 @@ if [ -z "$JAVA_HOME" ] || [ ! -x "$JAVA_HOME/bin/javac" ] || [ ! -x "$JAVA_HOME/
   exit 2
 fi
 export JAVA_HOME
-# Reject legacy projects before resolving their Maven build extensions.
-version=$(benchmark_jdk java "$root/scripts/BenchmarkPom.java" pom.xml)
-case "$version" in
-  1.*)
-    echo "This benchmark requires html2openxml v2.x with docx4j Texts. Version 1.x is unsupported." >&2
-    exit 2 ;;
-esac
-if ! (cd "$invocation" && benchmark_jdk java "$@" -version) >/dev/null 2>&1; then
-  echo "Cannot start Java with BENCHMARK_JAVA_OPTS='$options'" >&2
+# A successful launcher exit does not guarantee main ran, e.g. --help in an @file.
+pom="$(pwd -P)/pom.xml"
+if probe=$(cd "$invocation" && benchmark_jdk java "$@" "$root/scripts/BenchmarkPom.java" "$pom" 2>&1); then
+  if ! printf '%s\n' "$probe" | tr -d '\r' | grep -Fxq 'Benchmark preflight OK'; then
+    echo "BENCHMARK_JAVA_OPTS stopped Java before running the benchmark." >&2
+    exit 2
+  fi
+else
+  status=$?
+  printf '%s\n' "$probe" | tr -d '\r' >&2
+  if [ "$status" -ne 2 ]; then
+    echo "Cannot start Java with BENCHMARK_JAVA_OPTS='$options'" >&2
+  fi
   exit 2
 fi
+case " $options " in
+  *' -Xmx'*) ;;
+  *) echo "BENCHMARK_JAVA_OPTS replaces the default heap. Check the effective -Xmx for comparisons." >&2 ;;
+esac
 
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) sep=';'; cpu=${PROCESSOR_IDENTIFIER:-} ;;
@@ -118,9 +134,7 @@ case "$(uname -s)" in
   Linux*) sep=':'; cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1) ;;
   *) sep=':'; cpu='' ;;
 esac
-if [ -n "$cpu" ]; then
-  echo "CPU: $cpu"
-fi
+echo "CPU: ${cpu:-unknown}"
 
 # Start with fresh classes and keep the checkout's target/ intact.
 work=$(mktemp -d "${TMPDIR:-/tmp}/html2openxml.XXXXXXXX")
@@ -133,11 +147,10 @@ trap 'exit 143' TERM
 copy_converter() {
   wrapper_jar=.mvn/wrapper/maven-wrapper.jar
   if [ -f "$wrapper_jar" ] && git check-ignore -q -- "$wrapper_jar" 2>/dev/null; then
-    # An ignored wrapper download is a cache. A tracked JAR is a build input.
-    converter=$(revision "$@" ":(exclude)$wrapper_jar")
+    # Keep the cached download for offline builds but exclude it from the dirty label.
+    converter=$(revision "$@" ":(exclude)$wrapper_jar") || git_error "$PWD"
   else
-    wrapper_jar=
-    converter=$(revision "$@")
+    converter=$(revision "$@") || git_error "$PWD"
   fi
   mkdir -p "$work/src"
   for entry do
@@ -153,9 +166,6 @@ copy_converter() {
     fi
     cp -RL "$entry" "$work/$entry"
   done
-  if [ -n "$wrapper_jar" ]; then
-    rm -f "$work/$wrapper_jar"
-  fi
   find "$work" -type f \( -name .DS_Store -o -name '*.swp' -o -name '*.swo' -o -name '*~' \) -delete
 }
 copy_converter pom.xml .mvn mvnw src/main

@@ -6,23 +6,19 @@ on:
     paths:
       - 'pom.xml'
       - '.mvn/**'
-      - 'mvnw'
       - 'src/main/**'
       - 'scripts/*Benchmark*.java'
       - 'scripts/table_benchmark*.sh'
       - 'scripts/.gitattributes'
-      - '.gitattributes'
       - '.github/workflows/table-benchmark.yml'
   pull_request:
     paths:
       - 'pom.xml'
       - '.mvn/**'
-      - 'mvnw'
       - 'src/main/**'
       - 'scripts/*Benchmark*.java'
       - 'scripts/table_benchmark*.sh'
       - 'scripts/.gitattributes'
-      - '.gitattributes'
       - '.github/workflows/table-benchmark.yml'
   workflow_dispatch:
 

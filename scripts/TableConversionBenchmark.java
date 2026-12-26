@@ -4,6 +4,7 @@ import org.docx4j.model.text.Texts;
 import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
@@ -54,6 +55,7 @@ public class TableConversionBenchmark {
         int measurements;
         int warmupLimit;
         Path output = null;
+        BufferedWriter csv = null;
         try {
             if (args.length != 1 || args[0].isBlank()) {
                 throw new IllegalArgumentException("Usage: TableConversionBenchmark <commit>");
@@ -63,16 +65,31 @@ public class TableConversionBenchmark {
             String file = System.getProperty("benchmark.output");
             if (file != null) {
                 output = Path.of(file).toAbsolutePath();
-                if (file.isBlank() || Files.exists(output) || !Files.isDirectory(output.getParent())) {
+                if (file.isBlank()) {
                     throw new IllegalArgumentException("benchmark.output must name a new file in an existing directory");
                 }
+                // Reserve the destination atomically before the first conversion.
+                csv = Files.newBufferedWriter(output, StandardOpenOption.CREATE_NEW);
             }
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | IOException e) {
+            if (e instanceof IOException) {
+                System.err.println("Cannot create benchmark.output at " + output);
+            }
             System.err.println(e.getMessage());
             System.exit(2);
             return;
         }
-        System.out.println("Commit: " + args[0]);
+        try (var writer = csv) {
+            run(args[0], measurements, warmupLimit, writer);
+        }
+        if (output != null) {
+            System.out.println("CSV: " + output);
+        }
+    }
+
+    private static void run(String commit, int measurements, int warmupLimit, BufferedWriter csv)
+            throws InvalidFormatException, IOException {
+        System.out.println("Commit: " + commit);
         System.out.println("JDK: " + System.getProperty("java.vendor") + " " + Runtime.version());
         System.out.println("JVM options: " + ManagementFactory.getRuntimeMXBean().getInputArguments());
         System.out.printf(Locale.ROOT, "OS: %s %s, %s, %d available processors%n", System.getProperty("os.name"),
@@ -95,26 +112,26 @@ public class TableConversionBenchmark {
         // Restart the sequence so the measured order is independent of warmup duration.
         var order = new ArrayList<>(cases);
         var random = new Random(SHUFFLE_SEED);
-        var lastDocuments = new HashMap<TableConversionBenchmark, WordprocessingMLPackage>();
         for (int i = 0; i < measurements; i++) {
             Collections.shuffle(order, random);
             for (var benchmark : order) {
-                var document = benchmark.convertOnce(i, true);
-                if (i == measurements - 1) {
-                    lastDocuments.put(benchmark, document);
-                }
+                benchmark.convertOnce(i, true);
             }
         }
-        // Inspect actual measured output only after all timing has finished.
-        lastDocuments.forEach(TableConversionBenchmark::validate);
-        printResults(cases, args[0], warmups, output);
+        // Keep document retention and text extraction out of every measured round.
+        for (var benchmark : cases) {
+            benchmark.checkConversion();
+        }
+        printResults(cases, commit, warmups, csv);
     }
 
-    private static void printResults(List<TableConversionBenchmark> cases, String commit, int warmups, Path output)
+    private static void printResults(List<TableConversionBenchmark> cases, String commit, int warmups, BufferedWriter csv)
             throws IOException {
-        var csv = new ArrayList<String>();
-        csv.add("commit,rows,columns,prefix_paragraphs,warmups,measurements,min_ms,p25_ms,median_ms,p75_ms,max_ms,"
-                + "ratio_vs_0,samples_without_gc,median_without_gc_ms");
+        if (csv != null) {
+            csv.write("commit,rows,columns,prefix_paragraphs,warmups,measurements,min_ms,p25_ms,median_ms,p75_ms,max_ms,"
+                    + "ratio_vs_0,samples_without_gc,median_without_gc_ms");
+            csv.newLine();
+        }
         var baselines = new HashMap<Integer, Double>();
         for (var benchmark : cases) {
             Arrays.sort(benchmark.samples);
@@ -142,17 +159,13 @@ public class TableConversionBenchmark {
             System.out.printf(Locale.ROOT, "  Median without observed GC (%d/%d): %s%n", subset.length, samples.length,
                     filtered.isEmpty() ? "n/a" : filtered + " ms");
             for (var collector : benchmark.collectors) {
-                collector.print();
+                System.out.println(collector.report());
             }
-            if (output != null) {
-                csv.add(String.format(Locale.ROOT, "%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%d,%s",
+            if (csv != null) {
+                csv.write(String.format(Locale.ROOT, "%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%d,%s%n",
                         commit, benchmark.rows, COLUMNS, benchmark.prefixSize, warmups, samples.length,
                         min, p25, median, p75, max, median / baseline, subset.length, filtered));
             }
-        }
-        if (output != null) {
-            Files.write(output, csv, StandardOpenOption.CREATE_NEW);
-            System.out.println("CSV: " + output);
         }
     }
 
@@ -246,19 +259,30 @@ public class TableConversionBenchmark {
             return countKnown && !changed;
         }
 
-        void print() {
-            System.out.printf(Locale.ROOT, "  %s: affected samples %s, collection time %s%n", bean.getName(),
+        String report() {
+            return String.format(Locale.ROOT, "  %s: affected samples %s, collection time %s", bean.getName(),
                     affectedSamples < 0 ? "n/a" : affectedSamples, millis < 0 ? "n/a" : millis + " ms");
         }
     }
 
-    private WordprocessingMLPackage convertOnce(int round, boolean measured) throws InvalidFormatException {
-        var converter = new HtmlToOpenXMLConverter();
+    private WordprocessingMLPackage newDocument() throws InvalidFormatException {
         var document = WordprocessingMLPackage.createPackage();
         var main = document.getMainDocumentPart();
         for (int i = 0; i < prefixSize; i++) {
             main.addParagraphOfText("prefix " + i);
         }
+        return document;
+    }
+
+    private void checkConversion() throws InvalidFormatException {
+        var document = newDocument();
+        new HtmlToOpenXMLConverter().convert(html, document);
+        validate(document);
+    }
+
+    private void convertOnce(int round, boolean measured) throws InvalidFormatException {
+        var converter = new HtmlToOpenXMLConverter();
+        var document = newDocument();
 
         for (var collector : collectors) {
             collector.start();
@@ -285,7 +309,6 @@ public class TableConversionBenchmark {
                 validate(document);
             }
         }
-        return document;
     }
 
     @Override
