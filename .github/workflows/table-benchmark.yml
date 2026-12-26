@@ -1,0 +1,56 @@
+name: Table benchmark
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pom.xml'
+      - '.mvn/**'
+      - 'src/main/**'
+      - 'scripts/*Benchmark*.java'
+      - 'scripts/table_benchmark*.sh'
+      - 'scripts/.gitattributes'
+      - '.github/workflows/table-benchmark.yml'
+  pull_request:
+    paths:
+      - 'pom.xml'
+      - '.mvn/**'
+      - 'src/main/**'
+      - 'scripts/*Benchmark*.java'
+      - 'scripts/table_benchmark*.sh'
+      - 'scripts/.gitattributes'
+      - '.github/workflows/table-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: table-benchmark-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  benchmark:
+    name: Table benchmark smoke test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Check out benchmark and release tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 11
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '11'
+          cache: maven
+
+      - name: Check the wrapper and conversion results
+        shell: bash
+        run: bash scripts/table_benchmark_smoke.sh
