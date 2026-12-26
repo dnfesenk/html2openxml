@@ -7,24 +7,22 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ -z "$1" ]; }; then
   exit 2
 fi
 
-# A nested project belongs to the parent repository only if it tracks our inputs.
+# Use a checkout's HEAD only if Git tracks at least one of the relevant inputs.
 revision() {
-  if [ ! -e .git ]; then
-    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      echo unknown
-      return
-    fi
-    tracked=$(git ls-files -- "$@") || return
-    if [ -z "$tracked" ]; then
-      echo unknown
-      return
-    fi
+  if [ ! -e .git ] && ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo unknown
+    return
   fi
   commit=$(git rev-parse --verify --quiet HEAD) || {
     [ "$?" -eq 1 ] || return 1
     echo unknown
     return
   }
+  tracked=$(git ls-files -- "$@") || return
+  if [ -z "$tracked" ]; then
+    echo unknown
+    return
+  fi
   changes=$(git status --porcelain --untracked-files=all --ignored=traditional -- "$@" \
     ':(exclude)**/.DS_Store' ':(exclude)**/*.swp' ':(exclude)**/*.swo' ':(exclude)**/*~') || return
   if [ -n "$changes" ]; then
@@ -33,7 +31,16 @@ revision() {
   echo "$commit"
 }
 
-root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd -P)
+invocation=$(pwd -P)
+script=$0
+while [ -L "$script" ]; do
+  link=$(readlink "$script")
+  case "$link" in
+    /*) script=$link ;;
+    *) script="$(dirname "$script")/$link" ;;
+  esac
+done
+root=$(CDPATH= cd -P "$(dirname "$script")/.." && pwd -P)
 checkout=${1-"$root"}
 case "$checkout" in -*) checkout="./$checkout" ;; esac
 if ! CDPATH= cd -P "$checkout" 2>/dev/null; then
@@ -44,15 +51,8 @@ if [ ! -f pom.xml ] || [ ! -d src/main ]; then
   echo "Expected an html2openxml checkout with pom.xml and src/main in $checkout" >&2
   exit 2
 fi
-# Avoid resolving the legacy release's build extensions, even offline. The
-# benchmark compilation below checks the actual APIs for other POM layouts.
-if tr -d '[:space:]' < pom.xml |
-    sed -E 's/<!--([^-]|-[^-])*-->//g; s#<parent>.*</parent>##; s/<(properties|dependencies|build)>.*//' |
-    grep -q '<version>1\.'; then
-  echo "This benchmark requires html2openxml v2.x with docx4j Texts. Version 1.x is unsupported." >&2
-  exit 2
-fi
-harness=$(cd "$root" && revision scripts/table_benchmark.sh scripts/TableConversionBenchmark.java scripts/BenchmarkWarmup.java)
+harness=$(cd "$root" && revision scripts/table_benchmark.sh scripts/TableConversionBenchmark.java \
+  scripts/BenchmarkWarmup.java scripts/BenchmarkPom.java)
 echo "Benchmark scripts: $harness"
 
 # Reject malformed round counts before spending time on Maven.
@@ -72,13 +72,15 @@ for option do
   fi
 done
 
-# Maven may need inherited proxy or truststore options. Isolate just the
-# benchmark and its JVM probes without changing the build environment.
-benchmark_java() (
+# Maven may need inherited proxy or truststore options. Isolate the benchmark's
+# compiler, JVM and probes without changing the Maven environment.
+benchmark_jdk() (
+  tool=$1
+  shift
   unset JAVA_OPTS JDK_JAVA_OPTIONS JAVA_TOOL_OPTIONS _JAVA_OPTIONS
-  exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" "$@"
+  exec "${JAVA_HOME:+$JAVA_HOME/bin/}$tool" "$@"
 )
-if ! settings=$(benchmark_java -XshowSettings:properties -version 2>&1); then
+if ! settings=$(benchmark_jdk java -XshowSettings:properties -version 2>&1); then
   echo "Cannot start Java. Set JAVA_HOME to a JDK 11 or later." >&2
   exit 2
 fi
@@ -98,7 +100,14 @@ if [ -z "$JAVA_HOME" ] || [ ! -x "$JAVA_HOME/bin/javac" ] || [ ! -x "$JAVA_HOME/
   exit 2
 fi
 export JAVA_HOME
-if ! benchmark_java "$@" -version >/dev/null 2>&1; then
+# Reject legacy projects before resolving their Maven build extensions.
+version=$(benchmark_jdk java "$root/scripts/BenchmarkPom.java" pom.xml)
+case "$version" in
+  1.*)
+    echo "This benchmark requires html2openxml v2.x with docx4j Texts. Version 1.x is unsupported." >&2
+    exit 2 ;;
+esac
+if ! (cd "$invocation" && benchmark_jdk java "$@" -version) >/dev/null 2>&1; then
   echo "Cannot start Java with BENCHMARK_JAVA_OPTS='$options'" >&2
   exit 2
 fi
@@ -115,13 +124,21 @@ fi
 
 # Start with fresh classes and keep the checkout's target/ intact.
 work=$(mktemp -d "${TMPDIR:-/tmp}/html2openxml.XXXXXXXX")
+work=$(CDPATH= cd -P "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # Use the same inputs for the revision label and the isolated Maven build.
 copy_converter() {
-  converter=$(revision "$@")
+  wrapper_jar=.mvn/wrapper/maven-wrapper.jar
+  if [ -f "$wrapper_jar" ] && git check-ignore -q -- "$wrapper_jar" 2>/dev/null; then
+    # An ignored wrapper download is a cache. A tracked JAR is a build input.
+    converter=$(revision "$@" ":(exclude)$wrapper_jar")
+  else
+    wrapper_jar=
+    converter=$(revision "$@")
+  fi
   mkdir -p "$work/src"
   for entry do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
@@ -136,6 +153,9 @@ copy_converter() {
     fi
     cp -RL "$entry" "$work/$entry"
   done
+  if [ -n "$wrapper_jar" ]; then
+    rm -f "$work/$wrapper_jar"
+  fi
   find "$work" -type f \( -name .DS_Store -o -name '*.swp' -o -name '*.swo' -o -name '*~' \) -delete
 }
 copy_converter pom.xml .mvn mvnw src/main
@@ -162,9 +182,15 @@ fi
   fi
 
   classpath="target/classes$sep$(cat target/runtime-classpath.txt)"
-  if ! "$JAVA_HOME/bin/javac" -version -cp "$classpath" -d target/benchmark BenchmarkWarmup.java TableConversionBenchmark.java; then
+  if ! benchmark_jdk javac -version -cp "$classpath" -d target/benchmark BenchmarkWarmup.java TableConversionBenchmark.java; then
     echo "Benchmark compilation failed. If APIs are missing, check for the v2.x append API and docx4j Texts/TextBlock." >&2
     exit 1
   fi
-  benchmark_java "$@" -cp "target/benchmark$sep$classpath" TableConversionBenchmark "$converter"
 )
+
+# Resolve @files, recordings and logs relative to the caller, just like the probe.
+target=$work/target
+if [ "$sep" = ';' ]; then target=$(cygpath -m "$target"); fi
+classpath="$target/benchmark$sep$target/classes$sep$(cat "$work/target/runtime-classpath.txt")"
+cd "$invocation"
+benchmark_jdk java "$@" -cp "$classpath" TableConversionBenchmark "$converter"

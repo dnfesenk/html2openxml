@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 sh -n scripts/table_benchmark.sh
 tmp=$(mktemp -d)
 log="$tmp/benchmark.log"
+wrapper=./scripts/table_benchmark.sh
 # All worktrees and their Git metadata belong to a disposable clone under tmp.
 trap 'rm -rf "$tmp"' EXIT
 
@@ -16,19 +17,18 @@ fail() {
 reject() {
   local expected=$1 rc=0
   shift
-  ./scripts/table_benchmark.sh "$@" > "$log" 2>&1 || rc=$?
+  "$wrapper" "$@" > "$log" 2>&1 || rc=$?
   if [[ $rc != 2 ]] || ! grep -Fxq "$expected" "$log"; then
     cat "$log" >&2
     fail "Expected exit 2 and '$expected', got exit $rc"
   fi
 }
 
-if [[ ${RUNNER_OS:-} != Windows ]]; then
-  for tag in v1.0.0 v2.0.0; do
-    git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null ||
-      fail "Missing $tag. Run git fetch --tags (add --unshallow for a shallow clone)."
-  done
-fi
+command -v mvn >/dev/null || fail "The smoke test requires mvn on PATH."
+for tag in v1.0.0 v2.0.0; do
+  git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null ||
+    fail "Missing $tag. Run git fetch --tags (add --unshallow for a shallow clone)."
+done
 
 bin=${JAVA_HOME:+$JAVA_HOME/bin/}
 "${bin}javac" -d "$tmp/test" scripts/BenchmarkWarmup.java scripts/BenchmarkWarmupTest.java
@@ -51,7 +51,6 @@ expect_line() {
 }
 
 head=$(git rev-parse HEAD)
-wrapper=./scripts/table_benchmark.sh
 run_cases() {
   local scripts=$1 converter=$2 label
   shift 2
@@ -88,19 +87,28 @@ fixed='-Xms512m -Xmx512m -Dbenchmark.measurements=5 -Dbenchmark.warmups=1'
 (
   # setup-java puts the selected JDK on PATH on both runners.
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then unset JAVA_HOME; fi
-  BENCHMARK_JAVA_OPTS="$fixed -Duser.language=ar -Duser.country=EG" run_cases "$head" "$head"
+  wrapper="$PWD/scripts/table_benchmark.sh"
+  cd "$tmp"
+  BENCHMARK_JAVA_OPTS="$fixed -Duser.language=ar -Duser.country=EG -Dbenchmark.output=results.csv" \
+    run_cases "$head" "$head"
 )
-expect_line 'JVM options: [-Xms512m, -Xmx512m, -Dbenchmark.measurements=5, -Dbenchmark.warmups=1, -Duser.language=ar, -Duser.country=EG]'
+expect_line 'JVM options: [-Xms512m, -Xmx512m, -Dbenchmark.measurements=5, -Dbenchmark.warmups=1, -Duser.language=ar, -Duser.country=EG, -Dbenchmark.output=results.csv]'
+awk -F, '
+  NR == 1 { if ($9 != "median_ms") exit 1; next }
+  NF != 14 || $5 != 1 || $6 != 5 || $9 !~ /^[0-9]+\.[0-9]+$/ || ($4 == 0 && $12 != 1) { exit 1 }
+  END { if (NR != 7) exit 1 }
+' "$tmp/results.csv" || fail "Missing or invalid CSV results"
+
+repo="$tmp/fixtures"
+git clone --quiet --local --no-hardlinks --no-checkout . "$repo"
+git -C "$repo" worktree add --detach "$tmp/legacy" v1.0.0
+reject 'This benchmark requires html2openxml v2.x with docx4j Texts. Version 1.x is unsupported.' "$tmp/legacy"
 
 # Run the longer comparison checks once, on Linux.
 if [[ ${RUNNER_OS:-} == Windows ]]; then
   exit 0
 fi
-repo="$tmp/fixtures"
 before="$tmp/before"
-git clone --quiet --local --no-hardlinks --no-checkout . "$repo"
-git -C "$repo" worktree add --detach "$tmp/legacy" v1.0.0
-reject 'This benchmark requires html2openxml v2.x with docx4j Texts. Version 1.x is unsupported.' "$tmp/legacy"
 
 git -C "$repo" worktree add --detach "$before" v2.0.0
 base=$(git -C "$before" rev-parse HEAD)
@@ -110,23 +118,26 @@ touch "$before/src/main/.DS_Store" "$before/src/main/.probe.swp" "$before/src/ma
 
 # Use the current harness, including local edits, in an isolated fixture.
 git -C "$repo" checkout --quiet --detach "$head"
-cp scripts/{table_benchmark.sh,TableConversionBenchmark.java,BenchmarkWarmup.java} "$repo/scripts/"
-wrapper="$repo/scripts/table_benchmark.sh"
+cp scripts/{table_benchmark.sh,TableConversionBenchmark.java,BenchmarkWarmup.java,BenchmarkPom.java} "$repo/scripts/"
+ln -s fixtures/scripts/table_benchmark.sh "$tmp/run"
+wrapper="$tmp/run"
 scripts=$head
 if [[ -n $(git -C "$repo" status --porcelain -- scripts) ]]; then
   scripts="$head-dirty"
 fi
+mkdir -p "$before/.mvn/wrapper"
+(
+  cd "$repo"
+  exclude=$(git rev-parse --git-path info/exclude)
+  mkdir -p "$(dirname "$exclude")"
+  printf '%s\n' '/.mvn/wrapper/maven-wrapper.jar' '/src/main/resources/probe.swf' >> "$exclude"
+)
+touch "$before/.mvn/wrapper/maven-wrapper.jar"
 run_cases "$scripts" "$base" "$before"
 expect_line 'JVM options: [-Xms512m, -Xmx512m]'
 grep -Eq '^Warmup: adaptive \((stable|not stable)\)$' "$log" || fail "Missing adaptive warmup status"
 grep -Eq '^Per case: ([3-8][05]|90) warmups, 21 measurements$' "$log" || fail "Unexpected adaptive round count"
 
-(
-  cd "$repo"
-  exclude=$(git rev-parse --git-path info/exclude)
-  mkdir -p "$(dirname "$exclude")"
-  echo '/src/main/resources/probe.swf' >> "$exclude"
-)
 touch "$before/src/main/resources/probe.swf"
 git -C "$before" check-ignore -q src/main/resources/probe.swf
 echo '// Local warmup edit' >> "$repo/scripts/BenchmarkWarmup.java"
@@ -145,29 +156,63 @@ grep -Fxq keep "$before/target/keep-probe" || fail "The benchmark removed existi
 archive="$repo/archive"
 mkdir "$archive"
 git archive v2.0.0 | tar -x -C "$archive"
-sed 's#</modelVersion>#&<!-- Previous release: <version>1.0.0</version> -->#' "$archive/pom.xml" > "$tmp/pom.xml"
+awk '
+  { print }
+  /<modelVersion>/ {
+    print "<!-- <version>1.0.0</version> -->"
+    print "<dependencyManagement><dependencies><dependency>"
+    print "<groupId>test</groupId><artifactId>probe</artifactId><version>1.0</version>"
+    print "</dependency></dependencies></dependencyManagement>"
+  }
+' "$archive/pom.xml" > "$tmp/pom.xml"
 mv "$tmp/pom.xml" "$archive/pom.xml"
 cat > "$archive/mvnw" <<'WRAPPER'
 #!/bin/sh
 set -eu
 case "$JAVA_TOOL_OPTIONS $JDK_JAVA_OPTIONS $_JAVA_OPTIONS $JAVA_OPTS" in
-  *-Dprobe.tool=1*-Dprobe.jdk=1*-Dprobe.legacy=1*-Dprobe.java=1*) exec mvn "$@" ;;
+  *-Dprobe.tool=1*-Dprobe.jdk=1*-Dprobe.legacy=1*-Dprobe.java=1*) ;;
   *) echo "Maven lost inherited JVM options" >&2; exit 1 ;;
 esac
+count=0
+for arg do
+  if [ "$arg" = -Dprobe.maven=1 ]; then count=$((count + 1)); fi
+done
+if [ "$count" != 1 ] || [ -n "${MAVEN_ARGS-}" ]; then
+  echo "Expected MAVEN_ARGS exactly once" >&2
+  exit 1
+fi
+mvn "$@"
+if [ ! -d "$BENCHMARK_TEST_BUILD/classes" ]; then
+  cp -R target/classes target/runtime-classpath.txt "$BENCHMARK_TEST_BUILD/"
+fi
 WRAPPER
 chmod +x "$archive/mvnw"
+export MAVEN_ARGS="${MAVEN_ARGS:-} -Dprobe.maven=1"
+export BENCHMARK_TEST_BUILD="$tmp"
 BENCHMARK_JAVA_OPTS="$fixed" run_cases "$head-dirty" unknown "$archive"
 
+# Reuse the fixture's compiled converter and dependencies for deterministic checks.
+classpath="$tmp/classes:$(cat "$tmp/runtime-classpath.txt")"
+"${bin}javac" -cp "$classpath" -d "$tmp/test" scripts/{BenchmarkWarmup,TableConversionBenchmark,TableConversionBenchmarkTest}.java
+"${bin}java" -cp "$tmp/test:$classpath" TableConversionBenchmarkTest
+
 # Only Java expands @files, so this exercises the Java round check independently.
-echo '-Dbenchmark.measurements=4' > "$archive/src/main/rounds.args"
-BENCHMARK_JAVA_OPTS=@src/main/rounds.args \
-  reject "benchmark.measurements must be between 5 and 100000, got 4" "$archive"
+(
+  cd "$tmp"
+  echo '-Dbenchmark.measurements=4' > rounds.args
+  BENCHMARK_JAVA_OPTS=@rounds.args \
+    reject "benchmark.measurements must be between 5 and 100000, got 4" "$archive"
+)
+
+git -C "$archive" init -q
+BENCHMARK_JAVA_OPTS="$fixed" run_cases "$head-dirty" unknown "$archive"
+git -C "$archive" -c user.name=Fixture -c user.email=test@example.invalid commit -q --no-gpg-sign --allow-empty -m 'No inputs'
+BENCHMARK_JAVA_OPTS="$fixed" run_cases "$head-dirty" unknown "$archive"
 
 # Even a committed link can point at contents that Git does not track.
 ln -s "$tmp/resource" "$archive/src/main/resources/linked"
 reject "Cannot resolve converter symlink: src/main/resources/linked" "$archive"
 touch "$tmp/resource"
-git -C "$archive" init -q
 git -C "$archive" add -- pom.xml mvnw src
 git -C "$archive" -c user.name=Fixture -c user.email=test@example.invalid commit -q --no-gpg-sign -m 'Linked resource'
 BENCHMARK_JAVA_OPTS="$fixed" run_cases "$head-dirty" "$(git -C "$archive" rev-parse HEAD)-dirty" "$archive"

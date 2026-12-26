@@ -4,9 +4,9 @@
   Java 11 bytecode compatibility and reads the generated DOCX. Run it after
   building the JAR and `target/runtime-classpath.txt` as in the CI workflow.
 - `table_benchmark.sh` runs the table conversion benchmark described below.
-- `bash scripts/table_benchmark_smoke.sh` checks the wrapper and the warmup
-  logic. Run it from a Git checkout with the release tags available. It accepts
-  local edits and creates its test worktrees inside a temporary clone.
+- `bash scripts/table_benchmark_smoke.sh` checks the wrapper, statistics and
+  conversion results. It requires `mvn` on `PATH` and Git tags `v1.0.0` and
+  `v2.0.0`. It accepts local edits and uses a temporary clone for fixtures.
 
 ## Table conversion benchmark
 
@@ -27,9 +27,10 @@ including `maven-dependency-plugin:3.7.0`, in its local cache.
 
 The benchmark stays out of the library JAR. The benchmark workflow checks the
 current revision on Java 11 under Linux and Windows (Git Bash). Both jobs test
-invalid arguments, all six cases and the warmup rule with synthetic timings.
-Linux also checks conversion with `v2.0.0`, rejection of `v1.0.0`, revision
-labels, JVM options and failures for broken converters. There are no speed thresholds.
+invalid arguments, all six cases, CSV output, rejection of `v1.0.0` and the
+warmup rule with synthetic timings. The longer fixture checks run on Linux
+only. They cover conversion with `v2.0.0`, revision labels, JVM and Maven options,
+GC counters and failures for broken converters. There are no speed thresholds.
 
 ## Compare revisions
 
@@ -55,32 +56,52 @@ done
 git worktree remove ../html2openxml-before
 ```
 
-The script always prints separate revisions. `Commit` covers the converter
+The script prints the Git HEAD of each checkout. A documentation-only commit
+also changes this identifier. For `Commit`, the script checks the converter
 inputs copied for Maven (`src/main/`, `pom.xml`, `.mvn/` and `mvnw`).
-`Benchmark scripts` covers `table_benchmark.sh`, `TableConversionBenchmark.java`
-and `BenchmarkWarmup.java`. Tracked changes, untracked files and ignored inputs
-add `-dirty` to the corresponding label. Converter symlinks are copied by value
+For `Benchmark scripts`, it checks `table_benchmark.sh`, `BenchmarkPom.java`,
+`TableConversionBenchmark.java` and `BenchmarkWarmup.java`. Tracked changes,
+untracked files and ignored inputs add `-dirty` to the corresponding label.
+The script skips a Git-ignored `.mvn/wrapper/maven-wrapper.jar` download and
+keeps a tracked wrapper JAR. Converter symlinks are copied by value
 and mark the build dirty because Git tracks only the link. Broken links stop the
 build. The build and revision check both omit `.DS_Store`, `*.swp`, `*.swo` and
-`*~`. A source archive or a repository without commits gets the label `unknown`.
-A parent repository supplies the revision only if it tracks the project's inputs.
+`*~`. The label is `unknown` without a commit or when Git tracks none of the
+relevant inputs, including an untracked archive inside another checkout.
 
 ## What the numbers mean
 
 Each round appends a plain 10 × 10 control table and a 100 × 10 table after
 0, 500 and 1,000 numbered paragraphs. The workload isolates basic cell rendering.
 It excludes CSS, borders and merged cells. Each conversion uses a fresh converter
-and document. Only `convert(html, document)` is timed. During the first warmup
-of each case, the benchmark checks prefix order and text, table dimensions and
-cell text in memory. This keeps text extraction out of the measurement rounds.
-It allows at most one empty paragraph after the table. Failure indices start at zero.
+and document. Only `convert(html, document)` is timed. Allocations made while
+preparing the prefix can still cause GC during conversion, especially with a
+large prefix. The benchmark checks the first warmup document for each case
+and saves the final measured documents for validation after all timing ends.
+It checks the main document body's prefix order and text, table dimensions
+and cell text. It allows at most one empty paragraph after the table.
+Failure indices start at zero.
 
 `BENCHMARK_JAVA_OPTS` replaces the default `-Xms512m -Xmx512m` with a whitespace-separated
 list of JVM options. Set `BENCHMARK_JAVA_OPTS=''` to use the JVM's own heap defaults.
-The benchmark JVM and its startup checks ignore `JAVA_OPTS`, `JDK_JAVA_OPTIONS`,
-`JAVA_TOOL_OPTIONS` and `_JAVA_OPTIONS`. Maven still inherits these variables for
-settings such as proxies and truststores. The output includes the effective
-benchmark JVM arguments and collector names.
+The benchmark JVM, its startup checks and the benchmark's `javac` invocation ignore
+`JAVA_OPTS`, `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` and `_JAVA_OPTIONS`.
+Maven still inherits these variables for settings such as proxies and truststores.
+The output includes the effective benchmark JVM arguments and collector names.
+
+Relative paths for JVM options, including `@files`, GC logs and JFR recordings,
+resolve from the directory where you invoke the script. The JVM startup check
+also reads these options and can create a separate log.
+
+To save one CSV row per case, pass `-Dbenchmark.output=results.csv`. Choose a
+new file in an existing directory for each run. The CSV includes the converter
+revision, warmup and measurement counts, timings in milliseconds, ratios and
+the sample count and median after GC filtering. An empty filtered median means
+no samples qualified.
+
+```sh
+BENCHMARK_JAVA_OPTS='-Xms512m -Xmx512m -Dbenchmark.output=results.csv' ./scripts/table_benchmark.sh
+```
 
 - The benchmark shuffles cases with a fixed seed and restarts the sequence for
   measurements. By default it warms up for 30 to 90 rounds. Each group of five
@@ -98,8 +119,10 @@ benchmark JVM arguments and collector names.
 - Times are in milliseconds. Each ratio uses the zero-prefix median for that table
   size. Min, p25, p75 and max show the spread. All samples contribute to the main
   median and ratios.
-- The second median uses only samples with no observed garbage collection. The
-  fraction shows how many qualified. An empty subset gives `n/a`. The script
+- When the JVM reports matching `Cycles` and `Pauses` counters for a concurrent
+  collector, only the pause counter filters warmup samples and the second
+  median. For other collectors, any observed collection excludes the sample.
+  The fraction shows how many qualified. An empty subset gives `n/a`. The script
   reports affected samples and elapsed collection time separately for each JVM
   collector. Its counters are approximate and may cover overlapping cycles and
   pauses, so adding their times could count the same interval twice.

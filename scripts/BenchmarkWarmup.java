@@ -2,7 +2,7 @@ import java.util.Arrays;
 
 /** Tracks consecutive stable windows for one benchmark case. All times are in nanoseconds. */
 final class BenchmarkWarmup {
-    static final int MAX_ROUNDS = 90;
+    static final int MAX_ADAPTIVE_ROUNDS = 90;
     private static final int MIN_ROUNDS = 30;
     private static final int WINDOW = 5;
 

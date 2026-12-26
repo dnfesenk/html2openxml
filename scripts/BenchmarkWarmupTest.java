@@ -26,7 +26,7 @@ public class BenchmarkWarmupTest {
         check(warmup.stable(), "ignore GC and include the 10% boundary", 30);
 
         warmup = new BenchmarkWarmup();
-        for (int i = 1; i <= BenchmarkWarmup.MAX_ROUNDS; i++) {
+        for (int i = 1; i <= BenchmarkWarmup.MAX_ADAPTIVE_ROUNDS; i++) {
             warmup.record(100_000, i % 5 < 2);
             check(!warmup.stable(), "two usable samples are insufficient", i);
         }

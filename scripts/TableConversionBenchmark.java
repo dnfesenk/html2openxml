@@ -4,8 +4,12 @@ import org.docx4j.model.text.Texts;
 import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 
+import java.io.IOException;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -19,10 +23,11 @@ import java.util.stream.Collectors;
 public class TableConversionBenchmark {
     private static final int COLUMNS = 10;
     private static final int SHUFFLE_SEED = 26;
-    private static final int MAX_ROUNDS = 100_000;
+    private static final int MAX_CONFIGURED_ROUNDS = 100_000;
     private static final List<GarbageCollectorMXBean> COLLECTORS = ManagementFactory.getGarbageCollectorMXBeans();
-    private static final boolean GC_COUNTS_AVAILABLE = !COLLECTORS.isEmpty()
-            && COLLECTORS.stream().allMatch(bean -> bean.getCollectionCount() >= 0);
+    private static final List<GarbageCollectorMXBean> SAMPLE_FILTERS = sampleFilters(COLLECTORS);
+    private static final boolean GC_COUNTS_AVAILABLE = !SAMPLE_FILTERS.isEmpty()
+            && SAMPLE_FILTERS.stream().allMatch(bean -> bean.getCollectionCount() >= 0);
 
     private final int rows;
     private final int prefixSize;
@@ -33,7 +38,7 @@ public class TableConversionBenchmark {
     private final BenchmarkWarmup warmup = new BenchmarkWarmup();
     private int withoutGc;
 
-    private TableConversionBenchmark(int rows, int prefixSize, int measurements) {
+    TableConversionBenchmark(int rows, int prefixSize, int measurements) {
         this.rows = rows;
         this.prefixSize = prefixSize;
         samples = new long[measurements];
@@ -45,15 +50,23 @@ public class TableConversionBenchmark {
         html = "<table>" + row.repeat(rows) + "</table>";
     }
 
-    public static void main(String[] args) throws InvalidFormatException {
+    public static void main(String[] args) throws InvalidFormatException, IOException {
         int measurements;
         int warmupLimit;
+        Path output = null;
         try {
             if (args.length != 1 || args[0].isBlank()) {
                 throw new IllegalArgumentException("Usage: TableConversionBenchmark <commit>");
             }
             measurements = rounds("benchmark.measurements", 21, 5);
-            warmupLimit = rounds("benchmark.warmups", BenchmarkWarmup.MAX_ROUNDS, 1);
+            warmupLimit = rounds("benchmark.warmups", BenchmarkWarmup.MAX_ADAPTIVE_ROUNDS, 1);
+            String file = System.getProperty("benchmark.output");
+            if (file != null) {
+                output = Path.of(file).toAbsolutePath();
+                if (file.isBlank() || Files.exists(output) || !Files.isDirectory(output.getParent())) {
+                    throw new IllegalArgumentException("benchmark.output must name a new file in an existing directory");
+                }
+            }
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             System.exit(2);
@@ -82,17 +95,26 @@ public class TableConversionBenchmark {
         // Restart the sequence so the measured order is independent of warmup duration.
         var order = new ArrayList<>(cases);
         var random = new Random(SHUFFLE_SEED);
+        var lastDocuments = new HashMap<TableConversionBenchmark, WordprocessingMLPackage>();
         for (int i = 0; i < measurements; i++) {
             Collections.shuffle(order, random);
             for (var benchmark : order) {
-                benchmark.convertOnce(i, true);
+                var document = benchmark.convertOnce(i, true);
+                if (i == measurements - 1) {
+                    lastDocuments.put(benchmark, document);
+                }
             }
         }
-
-        printResults(cases);
+        // Inspect actual measured output only after all timing has finished.
+        lastDocuments.forEach(TableConversionBenchmark::validate);
+        printResults(cases, args[0], warmups, output);
     }
 
-    private static void printResults(List<TableConversionBenchmark> cases) {
+    private static void printResults(List<TableConversionBenchmark> cases, String commit, int warmups, Path output)
+            throws IOException {
+        var csv = new ArrayList<String>();
+        csv.add("commit,rows,columns,prefix_paragraphs,warmups,measurements,min_ms,p25_ms,median_ms,p75_ms,max_ms,"
+                + "ratio_vs_0,samples_without_gc,median_without_gc_ms");
         var baselines = new HashMap<Integer, Double>();
         for (var benchmark : cases) {
             Arrays.sort(benchmark.samples);
@@ -106,18 +128,31 @@ public class TableConversionBenchmark {
                 throw benchmark.failure("missing or zero median for the matching zero-prefix case");
             }
             long[] samples = benchmark.samples;
+            double min = percentileMs(samples, 0);
+            double p25 = percentileMs(samples, 0.25);
             double median = percentileMs(samples, 0.5);
+            double p75 = percentileMs(samples, 0.75);
+            double max = percentileMs(samples, 1);
             System.out.printf(Locale.ROOT, "%s: median %.3f ms (%.2fx vs 0), "
                             + "min %.3f, p25 %.3f, p75 %.3f, max %.3f ms%n",
-                    benchmark, median, median / baseline, percentileMs(samples, 0),
-                    percentileMs(samples, 0.25), percentileMs(samples, 0.75), percentileMs(samples, 1));
+                    benchmark, median, median / baseline, min, p25, p75, max);
             long[] subset = Arrays.copyOf(benchmark.samplesWithoutGc, benchmark.withoutGc);
             Arrays.sort(subset);
+            String filtered = subset.length == 0 ? "" : String.format(Locale.ROOT, "%.3f", percentileMs(subset, 0.5));
             System.out.printf(Locale.ROOT, "  Median without observed GC (%d/%d): %s%n", subset.length, samples.length,
-                    subset.length == 0 ? "n/a" : String.format(Locale.ROOT, "%.3f ms", percentileMs(subset, 0.5)));
+                    filtered.isEmpty() ? "n/a" : filtered + " ms");
             for (var collector : benchmark.collectors) {
                 collector.print();
             }
+            if (output != null) {
+                csv.add(String.format(Locale.ROOT, "%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%d,%s",
+                        commit, benchmark.rows, COLUMNS, benchmark.prefixSize, warmups, samples.length,
+                        min, p25, median, p75, max, median / baseline, subset.length, filtered));
+            }
+        }
+        if (output != null) {
+            Files.write(output, csv, StandardOpenOption.CREATE_NEW);
+            System.out.println("CSV: " + output);
         }
     }
 
@@ -132,8 +167,8 @@ public class TableConversionBenchmark {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(property + " must be an integer, got '" + value + "'");
         }
-        if (count < minimum || count > MAX_ROUNDS) {
-            throw new IllegalArgumentException(property + " must be between " + minimum + " and " + MAX_ROUNDS
+        if (count < minimum || count > MAX_CONFIGURED_ROUNDS) {
+            throw new IllegalArgumentException(property + " must be between " + minimum + " and " + MAX_CONFIGURED_ROUNDS
                     + ", got " + count);
         }
         return count;
@@ -166,8 +201,15 @@ public class TableConversionBenchmark {
         return BenchmarkWarmup.percentile(samples, samples.length, fraction) / 1_000_000.0;
     }
 
-    // Cycle and pause counters can overlap. Keep each MXBean's measurements separate.
-    private static final class CollectorStats {
+    // ZGC and Shenandoah can report a concurrent cycle and its pauses separately.
+    // A cycle alone does not establish that the application thread paused.
+    static List<GarbageCollectorMXBean> sampleFilters(List<GarbageCollectorMXBean> beans) {
+        var names = beans.stream().map(GarbageCollectorMXBean::getName).collect(Collectors.toSet());
+        return beans.stream().filter(bean -> !bean.getName().endsWith(" Cycles")
+                || !names.contains(bean.getName().replaceFirst(" Cycles$", " Pauses"))).collect(Collectors.toList());
+    }
+
+    static final class CollectorStats {
         private final GarbageCollectorMXBean bean;
         private long countBefore;
         private long timeBefore;
@@ -210,7 +252,7 @@ public class TableConversionBenchmark {
         }
     }
 
-    private void convertOnce(int round, boolean measured) throws InvalidFormatException {
+    private WordprocessingMLPackage convertOnce(int round, boolean measured) throws InvalidFormatException {
         var converter = new HtmlToOpenXMLConverter();
         var document = WordprocessingMLPackage.createPackage();
         var main = document.getMainDocumentPart();
@@ -225,9 +267,11 @@ public class TableConversionBenchmark {
         converter.convert(html, document);
         long elapsed = System.nanoTime() - start;
 
-        boolean noGc = !collectors.isEmpty();
+        boolean noGc = !SAMPLE_FILTERS.isEmpty();
         for (var collector : collectors) {
-            noGc &= collector.finishWithoutGc(measured);
+            if (!collector.finishWithoutGc(measured) && SAMPLE_FILTERS.contains(collector.bean)) {
+                noGc = false;
+            }
         }
         if (measured) {
             samples[round] = elapsed;
@@ -238,9 +282,10 @@ public class TableConversionBenchmark {
             warmup.record(elapsed, noGc || !GC_COUNTS_AVAILABLE);
             // Validate each workload before measuring, keeping text extraction out of the sample loop.
             if (round == 0) {
-                validate(Texts.of(document).blocks());
+                validate(document);
             }
         }
+        return document;
     }
 
     @Override
@@ -257,7 +302,9 @@ public class TableConversionBenchmark {
                 : block.getKind().toString();
     }
 
-    private void validate(List<TextBlock> blocks) {
+    void validate(WordprocessingMLPackage document) {
+        var blocks = Texts.of(document).blocks().stream()
+                .filter(block -> block.getStory() == TextBlock.Story.MAIN).collect(Collectors.toList());
         if (blocks.size() <= prefixSize) {
             throw failure("expected " + prefixSize + " paragraphs followed by a table, got "
                     + blocks.size() + " blocks");
