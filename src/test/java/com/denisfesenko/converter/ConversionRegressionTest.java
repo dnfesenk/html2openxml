@@ -1,12 +1,38 @@
 package com.denisfesenko.converter;
 
+import com.denisfesenko.core.TagHandler;
+import com.denisfesenko.handler.TableHandler;
+import org.docx4j.TextUtils;
+import org.docx4j.XmlUtils;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.wml.*;
+import org.jsoup.nodes.Node;
 import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConversionRegressionTest {
     private final HtmlToOpenXMLConverter converter = new HtmlToOpenXMLConverter();
+
+    @Test
+    void bareTextExtendsTheLastParagraphButExplicitParagraphsStartNewBlocks() throws Exception {
+        var document = converter.convert("<p>first</p><p>last</p>");
+        converter.convert("-continued", document);
+        converter.convert("<p>next</p><p>final</p>", document);
+
+        var blocks = reloadedContent(document);
+        assertEquals(4, blocks.size());
+        assertParagraph("first", blocks.get(0));
+        assertParagraph("last-continued", blocks.get(1));
+        assertParagraph("next", blocks.get(2));
+        assertParagraph("final", blocks.get(3));
+    }
 
     @Test
     void nestedBoldKeepsOuterFormatting() throws Exception {
@@ -116,22 +142,108 @@ class ConversionRegressionTest {
     }
 
     @Test
+    void appendedNestedTableKeepsDirectHandlerWritesInsideTheInnerCell() throws Exception {
+        var document = converter.convert("<p>prefix</p>");
+        List<HtmlToOpenXMLConverter> calls = new ArrayList<>();
+        TableHandler tables = new TableHandler() {
+            @Override
+            public void handleTag(Node node, WordprocessingMLPackage target, HtmlToOpenXMLConverter active) {
+                calls.add(active);
+                super.handleTag(node, target, active);
+            }
+        };
+        TagHandler marker = new TagHandler() {
+            @Override
+            public void handleTag(Node node, WordprocessingMLPackage target) {
+                target.getMainDocumentPart().addParagraphOfText("handler");
+            }
+
+            @Override
+            public boolean isRepeatable() { return false; }
+        };
+        var custom = new HtmlToOpenXMLConverter(Map.of("table", tables, "marker", marker));
+        custom.convert("<table><tr><td><p>outer</p><table><tr><td>inner<marker></marker></td></tr></table>"
+                + "</td><td>sibling</td></tr></table><p>after</p>", document);
+
+        assertEquals(List.of(custom, custom), calls);
+        var blocks = reloadedContent(document);
+        assertEquals(3, blocks.size());
+        assertParagraph("prefix", blocks.get(0));
+        assertParagraph("after", blocks.get(2));
+
+        var outer = assertSingleRow(blocks.get(1), 2);
+        var first = assertCellContent(outer.get(0), 3);
+        assertParagraph("outer", first.get(0));
+        assertParagraph("", first.get(2));
+        var sibling = assertCellContent(outer.get(1), 1);
+        assertParagraph("sibling", sibling.get(0));
+
+        var inner = assertSingleRow(first.get(1), 1);
+        var nested = assertCellContent(inner.get(0), 2);
+        assertParagraph("inner", nested.get(0));
+        assertParagraph("handler", nested.get(1));
+    }
+
+    @Test
     void failedCellConversionRestoresDocumentAndFormattingState() throws Exception {
-        WordprocessingMLPackage document = converter.convert("<p>original</p>");
-        Object original = document.getMainDocumentPart().getContent().get(0);
-        HtmlToOpenXMLConverter failingConverter = new HtmlToOpenXMLConverter(java.util.Map.of("fail",
-                new com.denisfesenko.core.TagHandler() {
-                    public void handleTag(org.jsoup.nodes.Node node, WordprocessingMLPackage target) {
-                        throw new IllegalStateException("test failure");
-                    }
-                    public boolean isRepeatable() { return false; }
-                }));
-        assertThrows(IllegalStateException.class, () -> failingConverter.convert(
-                "<table><tr><td><b><fail>bad</fail></b></td></tr></table>", document));
-        assertEquals(1, document.getMainDocumentPart().getContent().size());
-        assertSame(original, document.getMainDocumentPart().getContent().get(0));
-        P plain = (P) converter.convert("plain").getMainDocumentPart().getContent().get(0);
+        var document = converter.convert("<p>first</p><p>original</p>");
+        var prefix = List.copyOf(document.getMainDocumentPart().getContent());
+        var failure = new IllegalStateException("test failure");
+        var custom = new HtmlToOpenXMLConverter(Map.of("fail", new TagHandler() {
+            @Override
+            public void handleTag(Node node, WordprocessingMLPackage target) {
+                throw failure;
+            }
+
+            @Override
+            public boolean isRepeatable() { return false; }
+        }));
+        var thrown = assertThrows(IllegalStateException.class, () -> custom.convert(
+                "<table><tr><td>done</td><td><b>partial<fail>bad</fail></b></td></tr></table>", document));
+        assertSame(failure, thrown);
+        var restored = document.getMainDocumentPart().getContent();
+        assertEquals(2, restored.size());
+        assertSame(prefix.get(0), restored.get(0));
+        assertSame(prefix.get(1), restored.get(1));
+        assertParagraph("first", restored.get(0));
+        assertParagraph("original", restored.get(1));
+
+        custom.convert("<table><tr><td>plain</td></tr></table>", document);
+        var blocks = reloadedContent(document);
+        assertEquals(3, blocks.size());
+        assertParagraph("first", blocks.get(0));
+        assertParagraph("original", blocks.get(1));
+        var row = assertSingleRow(blocks.get(2), 1);
+        var cell = assertCellContent(row.get(0), 1);
+        P plain = assertParagraph("plain", cell.get(0));
         assertNull(((R) plain.getContent().get(0)).getRPr());
+    }
+
+    private static List<Object> reloadedContent(WordprocessingMLPackage document) throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        document.save(bytes);
+        return WordprocessingMLPackage.load(new ByteArrayInputStream(bytes.toByteArray()))
+                .getMainDocumentPart().getContent();
+    }
+
+    private static P assertParagraph(String expected, Object block) {
+        P paragraph = assertInstanceOf(P.class, XmlUtils.unwrap(block));
+        assertEquals(expected, TextUtils.getText(paragraph));
+        return paragraph;
+    }
+
+    private static List<Object> assertSingleRow(Object block, int expectedCells) {
+        Tbl table = assertInstanceOf(Tbl.class, XmlUtils.unwrap(block));
+        assertEquals(1, table.getContent().size());
+        Tr row = assertInstanceOf(Tr.class, XmlUtils.unwrap(table.getContent().get(0)));
+        assertEquals(expectedCells, row.getContent().size());
+        return row.getContent();
+    }
+
+    private static List<Object> assertCellContent(Object value, int expectedBlocks) {
+        Tc cell = assertInstanceOf(Tc.class, XmlUtils.unwrap(value));
+        assertEquals(expectedBlocks, cell.getContent().size());
+        return cell.getContent();
     }
 
     @Test
