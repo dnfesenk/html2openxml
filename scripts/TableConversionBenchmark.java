@@ -55,8 +55,7 @@ public class TableConversionBenchmark {
     public static void main(String[] args) throws InvalidFormatException, IOException {
         int measurements;
         int warmupLimit;
-        Path output = null;
-        BufferedWriter csv = null;
+        Path output;
         try {
             if (args.length < 1 || args.length > 2 || args[0].isBlank()) {
                 throw new IllegalArgumentException("Usage: TableConversionBenchmark <commit> [scripts-commit]");
@@ -64,36 +63,79 @@ public class TableConversionBenchmark {
             measurements = BenchmarkPom.rounds("benchmark.measurements", 21, 5);
             warmupLimit = BenchmarkPom.rounds("benchmark.warmups", BenchmarkWarmup.MAX_ADAPTIVE_ROUNDS, 1);
             output = BenchmarkPom.outputPath();
-            if (output != null) {
-                // Reserve the destination atomically before the first conversion.
-                csv = Files.newBufferedWriter(output, StandardOpenOption.CREATE_NEW);
-            }
-        } catch (IllegalArgumentException | IOException e) {
-            if (e instanceof IOException) {
-                System.err.println("Cannot create benchmark.output at " + output);
-            }
+        } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             System.exit(2);
             return;
         }
-        BasicFileAttributes reservation = null;
-        try (var writer = csv) {
-            if (output != null) {
-                reservation = Files.readAttributes(output, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        String scripts = args.length > 1 ? args[1] : "unknown";
+        if (output == null) {
+            run(args[0], scripts, measurements, warmupLimit, null);
+            return;
+        }
+        try (var csv = new CsvReservation(output)) {
+            BufferedWriter writer;
+            try {
+                writer = csv.open();
+            } catch (IOException e) {
+                System.err.println("Cannot create benchmark.output at " + output);
+                System.err.println(e.getMessage());
+                System.exit(2);
+                return;
             }
-            run(args[0], args.length > 1 ? args[1] : "unknown", measurements, warmupLimit, writer);
-        } catch (Exception | Error failure) {
+            run(args[0], scripts, measurements, warmupLimit, writer);
+        }
+        System.out.println("CSV: " + output);
+    }
+
+    static final class CsvReservation implements AutoCloseable {
+        private final Path output;
+        private final Thread hook = new Thread(this::onShutdown, "benchmark-csv-cleanup");
+        private BufferedWriter writer;
+        private BasicFileAttributes reservation;
+
+        CsvReservation(Path output) {
+            this.output = output;
+        }
+
+        // The hook must see either a failed open or a fully identified reservation.
+        synchronized BufferedWriter open() throws IOException {
+            Runtime.getRuntime().addShutdownHook(hook);
+            writer = Files.newBufferedWriter(output, StandardOpenOption.CREATE_NEW);
+            reservation = Files.readAttributes(output, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return writer;
+        }
+
+        private void onShutdown() {
+            try {
+                finish();
+            } catch (IOException e) {
+                System.err.println("Cannot clean up " + output + ": " + e.getMessage());
+            }
+        }
+
+        private synchronized void finish() throws IOException {
+            if (writer == null) {
+                return;
+            }
+            writer.close();
+            writer = null;
             if (reservation != null) {
+                deleteEmptyReservation(output, reservation);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                finish();
+            } finally {
                 try {
-                    deleteEmptyReservation(output, reservation);
-                } catch (IOException cleanup) {
-                    failure.addSuppressed(cleanup);
+                    Runtime.getRuntime().removeShutdownHook(hook);
+                } catch (IllegalStateException ignored) {
+                    // Shutdown already started. finish() is safe to call from both threads.
                 }
             }
-            throw failure;
-        }
-        if (output != null) {
-            System.out.println("CSV: " + output);
         }
     }
 

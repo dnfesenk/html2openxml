@@ -110,8 +110,9 @@ the output path and round counts, including values supplied in an `@file`.
 To save one CSV row per case, pass `-Dbenchmark.output=results.csv`. Choose a
 new file in an existing directory for each run. The script checks the path
 before Maven runs. The benchmark reserves the file before warmup and writes
-the rows after validation. If a run fails, the benchmark removes its empty
-reservation. A forced JVM termination can prevent cleanup.
+the rows after validation. On failure, Ctrl-C or SIGTERM, the benchmark removes
+its own empty reservation. It keeps nonempty files and replacements. SIGKILL
+prevents the JVM from running its shutdown hook.
 The CSV includes both revisions, JDK, initial and maximum heap sizes in bytes,
 collector names, round counts, timings in milliseconds, ratios and the sample
 count and median after GC filtering.

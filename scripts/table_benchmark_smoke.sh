@@ -100,7 +100,7 @@ head=$(git rev-parse HEAD)
 run_cases() {
   local scripts=$1 converter=$2 label
   shift 2
-  "$wrapper" "$@" | tr -d '\r' | tee "$log"
+  "$wrapper" "$@" 2>&1 | tr -d '\r' | tee "$log"
   for label in "Benchmark scripts: $scripts" "Commit: $converter"; do
     # Local edits are allowed only on the initial run. Fixture labels stay exact.
     if [[ $# == 0 && ${GITHUB_ACTIONS:-} != true ]] && grep -Fxq "$label-dirty" "$log"; then
@@ -130,6 +130,7 @@ export JDK_JAVA_OPTIONS="${JDK_JAVA_OPTIONS:-} -Dprobe.jdk=1"
 export _JAVA_OPTIONS="${_JAVA_OPTIONS:-} -Dprobe.legacy=1"
 export JAVA_OPTS="${JAVA_OPTS:-} -Dprobe.java=1"
 fixed='-Xms512m -Xmx512m -Dbenchmark.measurements=5 -Dbenchmark.warmups=1'
+heap_warning='For comparable runs, set -Xms and -Xmx to the same value.'
 (
   # setup-java puts the selected JDK on PATH on both runners.
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then unset JAVA_HOME; fi
@@ -139,6 +140,7 @@ fixed='-Xms512m -Xmx512m -Dbenchmark.measurements=5 -Dbenchmark.warmups=1'
     run_cases "$head" "$head"
 )
 expect_line 'JVM options: [-Xms512m, -Xmx512m, -Dbenchmark.measurements=5, -Dbenchmark.warmups=1, --enable-preview, -Duser.language=ar, -Duser.country=EG, -Dbenchmark.output=results.csv]'
+if grep -Fxq "$heap_warning" "$log"; then fail "Unexpected heap warning for equal -Xms and -Xmx"; fi
 awk -F, -v head="$head" '
   NR == 1 { if ($9 != "median_ms" || $15 != "scripts_commit") exit 1; next }
   NF != 19 || $5 != 1 || $6 != 5 || ($4 == 0 && $12 != 1) { exit 1 }
@@ -214,6 +216,9 @@ if [ "$count" != 1 ] || [ -n "${MAVEN_ARGS-}" ]; then
   exit 1
 fi
 mvn "$@"
+if [ "${BENCHMARK_TEST_RACE:-}" = 1 ]; then
+  echo keep > "$BENCHMARK_TEST_BUILD/race.csv"
+fi
 if [ ! -d "$BENCHMARK_TEST_BUILD/classes" ]; then
   cp -R target/classes target/runtime-classpath.txt "$BENCHMARK_TEST_BUILD/"
 fi
@@ -222,6 +227,19 @@ chmod +x "$archive/mvnw"
 export MAVEN_ARGS="${MAVEN_ARGS:-} -Dprobe.maven=1"
 export BENCHMARK_TEST_BUILD="$tmp"
 BENCHMARK_JAVA_OPTS="$fixed" run_cases "$scripts" unknown "$archive"
+
+# The destination appears after preflight. The benchmark JVM must use CREATE_NEW.
+(
+  cd "$tmp"
+  rc=0
+  BENCHMARK_TEST_RACE=1 BENCHMARK_JAVA_OPTS="$fixed -Dbenchmark.output=race.csv" \
+    "$wrapper" "$archive" > "$log" 2>&1 || rc=$?
+  if [[ $rc != 2 ]] || ! grep -q '^Cannot create benchmark.output at .*race\.csv' "$log"; then
+    cat "$log" >&2
+    fail "Expected an atomic CSV creation failure, got exit $rc"
+  fi
+  grep -Fxq keep race.csv || fail "The benchmark overwrote a CSV created during the build"
+)
 
 # Reuse the fixture's compiled converter and dependencies for deterministic checks.
 (
@@ -271,6 +289,7 @@ touch "$before/src/main/untracked-probe"
 echo '// Local benchmark edit' >> "$repo/scripts/TableConversionBenchmark.java"
 BENCHMARK_JAVA_OPTS='' run_cases "$scripts-dirty" "$base-dirty" "$before"
 expect_line 'JVM options: []'
+expect_line "$heap_warning"
 grep -Fxq keep "$before/target/keep-probe" || fail "The benchmark removed existing build output"
 [[ ! -e "$before/target/classes" ]] || fail "The benchmark built in the converter checkout"
 
@@ -326,9 +345,16 @@ stub="$archive/src/main/java/HtmlToOpenXMLConverter.java"
 cat > "$stub" <<'JAVA'
 package com.denisfesenko.converter;
 public class HtmlToOpenXMLConverter {
-    public void convert(String html, Object document) {}
+    public void convert(String html, Object document) {
+        if (Boolean.getBoolean("probe.shutdown")) {
+            // Exit without unwinding the caller's try-with-resources, as on Ctrl-C.
+            System.err.println("Shutdown during warmup");
+            System.exit(1);
+        }
+    }
 }
 JAVA
 expect_failure 'paragraphs followed by a table'
+expect_failure 'Shutdown during warmup' -Dprobe.shutdown=true
 echo 'package com.denisfesenko.converter; public class HtmlToOpenXMLConverter {}' > "$stub"
 expect_failure 'Benchmark compilation failed'

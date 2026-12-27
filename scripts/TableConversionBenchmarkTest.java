@@ -3,12 +3,19 @@ import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 
 import javax.management.ObjectName;
+import java.io.IOException;
 import java.lang.management.GarbageCollectorMXBean;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 
 /** Checks benchmark bookkeeping and validation without relying on JVM timing. */
 public class TableConversionBenchmarkTest {
-    public static void main(String[] args) throws InvalidFormatException {
+    public static void main(String[] args) throws InvalidFormatException, IOException {
+        checkCsvCleanup();
+        checkUnknownCounters();
+
         // A NUL cannot be passed through the shell, but every file system rejects it.
         System.setProperty("benchmark.output", "invalid\0file.csv");
         try {
@@ -81,6 +88,62 @@ public class TableConversionBenchmarkTest {
         prefixed.validate(document);
         java.util.Collections.swap(main.getContent(), 0, 1);
         reject(prefixed, document, "expected paragraph 'prefix 0'");
+    }
+
+    private static void checkCsvCleanup() throws IOException {
+        var dir = Files.createTempDirectory("benchmark-csv-test");
+        var output = dir.resolve("result.csv");
+        var replacement = dir.resolve("replacement.csv");
+        try {
+            try (var csv = new TableConversionBenchmark.CsvReservation(output)) {
+                csv.open();
+                Files.writeString(output, "keep");
+            }
+            check(Files.readString(output).equals("keep"), "keep a nonempty reservation");
+            Files.delete(output);
+
+            Files.createFile(replacement);
+            try (var csv = new TableConversionBenchmark.CsvReservation(output)) {
+                csv.open().close();
+                Files.move(replacement, output, StandardCopyOption.REPLACE_EXISTING);
+                // Make the fallback identity distinct even on NTFS with creation-time tunneling.
+                Files.setAttribute(output, "basic:creationTime", FileTime.fromMillis(1_000_000_000_000L));
+            }
+            check(Files.exists(output) && Files.size(output) == 0, "keep another file at the reserved path");
+        } finally {
+            Files.deleteIfExists(replacement);
+            Files.deleteIfExists(output);
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    private static void checkUnknownCounters() {
+        var bean = new Collector("Test");
+        var stats = new TableConversionBenchmark.CollectorStats(bean);
+        bean.time = -1;
+        stats.start();
+        bean.count++;
+        check(!stats.finishWithoutGc(true), "count change with unknown time");
+        check(stats.report().equals("  Test: affected samples 1, collection time n/a"), "only time unknown");
+        bean.time = 10;
+        stats.start();
+        bean.count++;
+        bean.time += 3;
+        stats.finishWithoutGc(true);
+        check(stats.report().equals("  Test: affected samples 2, collection time n/a"), "time stays unknown");
+
+        stats = new TableConversionBenchmark.CollectorStats(bean);
+        bean.count = -1;
+        stats.start();
+        bean.time += 5;
+        check(!stats.finishWithoutGc(true), "time change with unknown count");
+        check(stats.report().equals("  Test: affected samples n/a, collection time 5 ms"), "only count unknown");
+        bean.count = 10;
+        stats.start();
+        bean.count++;
+        bean.time += 3;
+        stats.finishWithoutGc(true);
+        check(stats.report().equals("  Test: affected samples n/a, collection time 8 ms"), "count stays unknown");
     }
 
     private static void reject(TableConversionBenchmark benchmark, WordprocessingMLPackage document, String expected) {

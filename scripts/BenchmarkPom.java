@@ -20,7 +20,12 @@ public class BenchmarkPom {
         try {
             rounds("benchmark.measurements", 21, 5);
             rounds("benchmark.warmups", 0, 1);
-            outputPath();
+            Path output = outputPath();
+            // This is an early diagnostic. The benchmark reserves the file with CREATE_NEW after Maven.
+            if (output != null && (Files.exists(output, LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isDirectory(output.getParent()))) {
+                throw new IllegalArgumentException("benchmark.output must name a new file in an existing directory");
+            }
             checkVersion(new File(args[0]));
         } catch (IllegalArgumentException e) {
             reject(e.getMessage());
@@ -57,12 +62,10 @@ public class BenchmarkPom {
             return null;
         }
         try {
-            Path path = Path.of(output).toAbsolutePath();
-            if (output.isBlank() || Files.exists(path, LinkOption.NOFOLLOW_LINKS)
-                    || !Files.isDirectory(path.getParent())) {
+            if (output.isBlank()) {
                 throw new IllegalArgumentException("benchmark.output must name a new file in an existing directory");
             }
-            return path;
+            return Path.of(output).toAbsolutePath();
         } catch (InvalidPathException e) {
             throw new IllegalArgumentException("Invalid benchmark.output: " + e.getMessage());
         }
