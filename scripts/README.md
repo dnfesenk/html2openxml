@@ -28,10 +28,10 @@ including `maven-dependency-plugin:3.7.0`, in its local cache.
 The benchmark stays out of the library JAR. The benchmark workflow checks the
 current revision on Java 11 under Linux and Windows (Git Bash). Both jobs test
 invalid arguments, all six cases, CSV output, rejection of `v1.0.0` and conversion
-with `v2.0.0`. Both also check synthetic timings, GC counters, document validation
-and a test Maven wrapper with a cached JAR. The longer Linux checks cover
-revision labels, symlinks and failures for broken converters. There are no
-speed thresholds.
+with `v2.0.0`. Both also check synthetic timings, GC counters, document validation,
+revision labels, a test Maven wrapper with a cached JAR and failures for broken
+converters. Linux additionally checks symlinks and runs ZGC on JDK 25.
+There are no speed thresholds.
 
 ## Compare revisions
 
@@ -65,6 +65,8 @@ inputs copied for Maven (`src/main/`, `pom.xml`, `.mvn/` and `mvnw`).
 For `Benchmark scripts`, it checks `table_benchmark.sh`, `BenchmarkPom.java`,
 `TableConversionBenchmark.java` and `BenchmarkWarmup.java`. Tracked changes,
 untracked files and ignored inputs add `-dirty` to the corresponding label.
+Inputs marked `assume-unchanged` or `skip-worktree` also trigger `-dirty`
+because Git can hide local edits to those files.
 The script copies a cached `.mvn/wrapper/maven-wrapper.jar` for offline builds.
 It excludes this JAR from the dirty check only when Git ignores it.
 Converter symlinks are copied by value
@@ -91,26 +93,28 @@ Failure indices start at zero.
 `BENCHMARK_JAVA_OPTS` replaces the default `-Xms512m -Xmx512m` with a whitespace-separated
 list of JVM options. Set `BENCHMARK_JAVA_OPTS=''` to use the JVM's own heap defaults.
 Keep both heap flags when adding options such as CSV output for comparisons.
-Launcher options that skip the benchmark, such as `-version` or `--help`, are rejected.
+The script rejects launcher options such as `-version` and `--help` and reserves
+the classpath and entry point for the benchmark.
 The benchmark JVM, its startup checks and the benchmark's `javac` invocation ignore
 `JAVA_OPTS`, `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` and `_JAVA_OPTIONS`.
 Maven still inherits these variables for settings such as proxies and truststores.
-The output includes the effective benchmark JVM arguments and collector names.
+The output includes the effective JVM arguments, initial and maximum heap sizes
+and collector names.
 
 Relative paths for JVM options, including `@files`, GC logs and JFR recordings,
 resolve from the directory where you invoke the script. The JVM startup check
-also reads these options and can create a separate log. The script checks round
-counts supplied directly before building. Java checks counts in an `@file`
-after the Maven build.
+also reads these options and can create a separate log. The script compiles
+and runs the check on the selected JDK before Maven. It validates the POM,
+the output path and round counts, including values supplied in an `@file`.
 
 To save one CSV row per case, pass `-Dbenchmark.output=results.csv`. Choose a
 new file in an existing directory for each run. The script checks the path
 before Maven runs. The benchmark reserves the file before warmup and writes
-the rows after validation. A failed run can leave an empty file.
-The CSV includes the converter
-revision, warmup and measurement counts, timings in milliseconds, ratios and
-the sample count and median after GC filtering. An empty filtered median means
-no samples qualified.
+the rows after validation. If a run fails, the benchmark removes its empty
+reservation. A forced JVM termination can prevent cleanup.
+The CSV includes both revisions, JDK, initial and maximum heap sizes in bytes,
+collector names, round counts, timings in milliseconds, ratios and the sample
+count and median after GC filtering.
 
 ```sh
 BENCHMARK_JAVA_OPTS='-Xms512m -Xmx512m -Dbenchmark.output=results.csv' ./scripts/table_benchmark.sh
@@ -135,7 +139,9 @@ BENCHMARK_JAVA_OPTS='-Xms512m -Xmx512m -Dbenchmark.output=results.csv' ./scripts
 - When the JVM reports matching `Cycles` and `Pauses` counters for a concurrent
   collector, only the pause counter filters warmup samples and the second
   median. For other collectors, any observed collection excludes the sample.
-  The fraction shows how many qualified. An empty subset gives `n/a`. The script
+  Allocation stalls can escape the pause counters. The fraction shows how many
+  samples qualified. With fewer than three, the filtered median is `n/a` in the
+  console and blank in the CSV. The script
   reports affected samples and elapsed collection time separately for each JVM
   collector. Its counters are approximate and may cover overlapping cycles and
   pauses, so adding their times could count the same interval twice.

@@ -9,8 +9,10 @@ import java.io.IOException;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -24,7 +26,6 @@ import java.util.stream.Collectors;
 public class TableConversionBenchmark {
     private static final int COLUMNS = 10;
     private static final int SHUFFLE_SEED = 26;
-    private static final int MAX_CONFIGURED_ROUNDS = 100_000;
     private static final List<GarbageCollectorMXBean> COLLECTORS = ManagementFactory.getGarbageCollectorMXBeans();
     private static final List<GarbageCollectorMXBean> SAMPLE_FILTERS = sampleFilters(COLLECTORS);
     private static final boolean GC_COUNTS_AVAILABLE = !SAMPLE_FILTERS.isEmpty()
@@ -57,17 +58,13 @@ public class TableConversionBenchmark {
         Path output = null;
         BufferedWriter csv = null;
         try {
-            if (args.length != 1 || args[0].isBlank()) {
-                throw new IllegalArgumentException("Usage: TableConversionBenchmark <commit>");
+            if (args.length < 1 || args.length > 2 || args[0].isBlank()) {
+                throw new IllegalArgumentException("Usage: TableConversionBenchmark <commit> [scripts-commit]");
             }
-            measurements = rounds("benchmark.measurements", 21, 5);
-            warmupLimit = rounds("benchmark.warmups", BenchmarkWarmup.MAX_ADAPTIVE_ROUNDS, 1);
-            String file = System.getProperty("benchmark.output");
-            if (file != null) {
-                output = Path.of(file).toAbsolutePath();
-                if (file.isBlank()) {
-                    throw new IllegalArgumentException("benchmark.output must name a new file in an existing directory");
-                }
+            measurements = BenchmarkPom.rounds("benchmark.measurements", 21, 5);
+            warmupLimit = BenchmarkPom.rounds("benchmark.warmups", BenchmarkWarmup.MAX_ADAPTIVE_ROUNDS, 1);
+            output = BenchmarkPom.outputPath();
+            if (output != null) {
                 // Reserve the destination atomically before the first conversion.
                 csv = Files.newBufferedWriter(output, StandardOpenOption.CREATE_NEW);
             }
@@ -79,24 +76,59 @@ public class TableConversionBenchmark {
             System.exit(2);
             return;
         }
+        BasicFileAttributes reservation = null;
         try (var writer = csv) {
-            run(args[0], measurements, warmupLimit, writer);
+            if (output != null) {
+                reservation = Files.readAttributes(output, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            }
+            run(args[0], args.length > 1 ? args[1] : "unknown", measurements, warmupLimit, writer);
+        } catch (Exception | Error failure) {
+            if (reservation != null) {
+                try {
+                    deleteEmptyReservation(output, reservation);
+                } catch (IOException cleanup) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+            throw failure;
         }
         if (output != null) {
             System.out.println("CSV: " + output);
         }
     }
 
-    private static void run(String commit, int measurements, int warmupLimit, BufferedWriter csv)
+    // The caller may have moved or replaced the file while the benchmark ran.
+    private static void deleteEmptyReservation(Path output, BasicFileAttributes reservation) throws IOException {
+        var current = Files.readAttributes(output, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        boolean sameFile = reservation.fileKey() != null
+                ? reservation.fileKey().equals(current.fileKey())
+                : reservation.creationTime().equals(current.creationTime());
+        if (sameFile && current.isRegularFile() && current.size() == 0) {
+            Files.deleteIfExists(output);
+        }
+    }
+
+    private static void run(String commit, String scripts, int measurements, int warmupLimit, BufferedWriter csv)
             throws InvalidFormatException, IOException {
+        String jdk = System.getProperty("java.vendor") + " " + Runtime.version();
+        var options = ManagementFactory.getRuntimeMXBean().getInputArguments();
+        var heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+        var names = COLLECTORS.stream().map(GarbageCollectorMXBean::getName).collect(Collectors.toList());
         System.out.println("Commit: " + commit);
-        System.out.println("JDK: " + System.getProperty("java.vendor") + " " + Runtime.version());
-        System.out.println("JVM options: " + ManagementFactory.getRuntimeMXBean().getInputArguments());
+        System.out.println("JDK: " + jdk);
+        System.out.println("JVM options: " + options);
+        System.out.printf(Locale.ROOT, "Heap: initial %d bytes, max %d bytes%n", heap.getInit(), heap.getMax());
+        if (options.stream().noneMatch(arg -> arg.startsWith("-Xms"))
+                || options.stream().noneMatch(arg -> arg.startsWith("-Xmx")) || heap.getInit() != heap.getMax()) {
+            System.err.println("For comparable runs, set -Xms and -Xmx to the same value.");
+        }
         System.out.printf(Locale.ROOT, "OS: %s %s, %s, %d available processors%n", System.getProperty("os.name"),
                 System.getProperty("os.version"), System.getProperty("os.arch"),
                 Runtime.getRuntime().availableProcessors());
-        System.out.println("GC: " + COLLECTORS.stream().map(GarbageCollectorMXBean::getName)
-                .collect(Collectors.joining(", ")));
+        System.out.println("GC: " + String.join(", ", names));
+        if (SAMPLE_FILTERS.size() < COLLECTORS.size()) {
+            System.out.println("GC filtering uses pause counters. Allocation stalls may go undetected.");
+        }
 
         var cases = new ArrayList<TableConversionBenchmark>();
         for (int rows : List.of(10, 100)) {
@@ -122,14 +154,24 @@ public class TableConversionBenchmark {
         for (var benchmark : cases) {
             benchmark.checkConversion();
         }
-        printResults(cases, commit, warmups, csv);
+        String metadata = String.join(",", csvField(scripts), csvField(jdk), Long.toString(heap.getInit()),
+                Long.toString(heap.getMax()), csvField(String.join(" | ", names)));
+        printResults(cases, commit, warmups, csv, metadata);
     }
 
-    private static void printResults(List<TableConversionBenchmark> cases, String commit, int warmups, BufferedWriter csv)
-            throws IOException {
+    private static String csvField(String value) {
+        if (value.matches("[A-Za-z0-9.-]+")) {
+            return value;
+        }
+        return "\"" + value.replace("\"", "\"\"") + "\"";
+    }
+
+    private static void printResults(List<TableConversionBenchmark> cases, String commit, int warmups,
+                                     BufferedWriter csv, String metadata) throws IOException {
         if (csv != null) {
             csv.write("commit,rows,columns,prefix_paragraphs,warmups,measurements,min_ms,p25_ms,median_ms,p75_ms,max_ms,"
-                    + "ratio_vs_0,samples_without_gc,median_without_gc_ms");
+                    + "ratio_vs_0,samples_without_gc,median_without_gc_ms,"
+                    + "scripts_commit,jdk,heap_initial_bytes,heap_max_bytes,collectors");
             csv.newLine();
         }
         var baselines = new HashMap<Integer, Double>();
@@ -155,36 +197,18 @@ public class TableConversionBenchmark {
                     benchmark, median, median / baseline, min, p25, p75, max);
             long[] subset = Arrays.copyOf(benchmark.samplesWithoutGc, benchmark.withoutGc);
             Arrays.sort(subset);
-            String filtered = subset.length == 0 ? "" : String.format(Locale.ROOT, "%.3f", percentileMs(subset, 0.5));
+            String filtered = subset.length < 3 ? "" : String.format(Locale.ROOT, "%.3f", percentileMs(subset, 0.5));
             System.out.printf(Locale.ROOT, "  Median without observed GC (%d/%d): %s%n", subset.length, samples.length,
-                    filtered.isEmpty() ? "n/a" : filtered + " ms");
+                    filtered.isEmpty() ? "n/a (fewer than 3 samples)" : filtered + " ms");
             for (var collector : benchmark.collectors) {
                 System.out.println(collector.report());
             }
             if (csv != null) {
-                csv.write(String.format(Locale.ROOT, "%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%d,%s%n",
-                        commit, benchmark.rows, COLUMNS, benchmark.prefixSize, warmups, samples.length,
-                        min, p25, median, p75, max, median / baseline, subset.length, filtered));
+                csv.write(String.format(Locale.ROOT, "%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%d,%s,%s%n",
+                        csvField(commit), benchmark.rows, COLUMNS, benchmark.prefixSize, warmups, samples.length,
+                        min, p25, median, p75, max, median / baseline, subset.length, filtered, metadata));
             }
         }
-    }
-
-    private static int rounds(String property, int fallback, int minimum) {
-        String value = System.getProperty(property);
-        if (value == null) {
-            return fallback;
-        }
-        int count;
-        try {
-            count = Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(property + " must be an integer, got '" + value + "'");
-        }
-        if (count < minimum || count > MAX_CONFIGURED_ROUNDS) {
-            throw new IllegalArgumentException(property + " must be between " + minimum + " and " + MAX_CONFIGURED_ROUNDS
-                    + ", got " + count);
-        }
-        return count;
     }
 
     private static int warmUp(List<TableConversionBenchmark> cases, int limit) throws InvalidFormatException {

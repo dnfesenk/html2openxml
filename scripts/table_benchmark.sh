@@ -9,6 +9,14 @@ fi
 
 # Use a checkout's HEAD only if Git tracks at least one of the relevant inputs.
 revision() {
+  if ! command -v git >/dev/null 2>&1; then
+    if [ -e .git ]; then
+      echo "Git is missing. Install git on PATH to identify this checkout." >&2
+      return 1
+    fi
+    echo unknown
+    return
+  fi
   if [ ! -e .git ] && ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo unknown
     return
@@ -18,21 +26,22 @@ revision() {
     echo unknown
     return
   }
-  tracked=$(git ls-files -- "$@") || return
+  tracked=$(git ls-files -v -- "$@") || return
   if [ -z "$tracked" ]; then
     echo unknown
     return
   fi
   changes=$(git status --porcelain --untracked-files=all --ignored=traditional -- "$@" \
     ':(exclude)**/.DS_Store' ':(exclude)**/*.swp' ':(exclude)**/*.swo' ':(exclude)**/*~') || return
-  if [ -n "$changes" ]; then
+  # Git can hide local edits to skip-worktree (S) and assume-unchanged (lowercase) files.
+  if [ -n "$changes" ] || printf '%s\n' "$tracked" | LC_ALL=C grep -Eq '^[Sa-z] '; then
     commit="$commit-dirty"
   fi
   echo "$commit"
 }
 
 git_error() {
-  echo "Cannot determine Git revision in $1. Check repository ownership and access." >&2
+  echo "Cannot determine Git revision in $1." >&2
   exit 2
 }
 
@@ -60,7 +69,7 @@ harness=$(cd "$root" && revision scripts/table_benchmark.sh scripts/TableConvers
   scripts/BenchmarkWarmup.java scripts/BenchmarkPom.java) || git_error "$root"
 echo "Benchmark scripts: $harness"
 
-# Java expands @files. Check round counts given directly on the command line here.
+# The wrapper controls the classpath and entry point. Java expands @files for preflight.
 options=${BENCHMARK_JAVA_OPTS-"-Xms512m -Xmx512m"}
 set -- $options
 for option do
@@ -69,15 +78,10 @@ for option do
     -version|--version|-fullversion|-help|--help|-h|'-?'|-X|--help-extra|--dry-run|--list-modules|--validate-modules|-d|--describe-module|-Xshare:dump)
       echo "BENCHMARK_JAVA_OPTS cannot include $option because it skips the benchmark." >&2
       exit 2 ;;
-    -Dbenchmark.warmups) minimum=1 ;;
-    -Dbenchmark.measurements) minimum=5 ;;
-    *) continue ;;
+    -cp|-classpath|--class-path|-jar|-m|--module)
+      echo "BENCHMARK_JAVA_OPTS cannot override the benchmark classpath or entry point with $property." >&2
+      exit 2 ;;
   esac
-  count=${option#*=}
-  if ! { [ "$count" -ge "$minimum" ] && [ "$count" -le 100000 ]; } 2>/dev/null; then
-    echo "${property#-D} must be an integer between $minimum and 100000, got '$count'" >&2
-    exit 2
-  fi
 done
 
 # Maven may need inherited proxy or truststore options. Isolate the benchmark's
@@ -108,9 +112,19 @@ if [ -z "$JAVA_HOME" ] || [ ! -x "$JAVA_HOME/bin/javac" ] || [ ! -x "$JAVA_HOME/
   exit 2
 fi
 export JAVA_HOME
+
+# Compile the probe so it accepts the same launcher flags as the benchmark on JDK 11+.
+work=$(mktemp -d "${TMPDIR:-/tmp}/html2openxml.XXXXXXXX")
+work=$(CDPATH= cd -P "$work" && pwd -P)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+benchmark_jdk javac -d "$work/benchmark" "$root/scripts/BenchmarkPom.java"
+
 # A successful launcher exit does not guarantee main ran, e.g. --help in an @file.
 pom="$(pwd -P)/pom.xml"
-if probe=$(cd "$invocation" && benchmark_jdk java "$@" "$root/scripts/BenchmarkPom.java" "$pom" 2>&1); then
+if probe=$(cd "$invocation" && benchmark_jdk java "$@" -cp "$work/benchmark" BenchmarkPom "$pom" 2>&1); then
   if ! printf '%s\n' "$probe" | tr -d '\r' | grep -Fxq 'Benchmark preflight OK'; then
     echo "BENCHMARK_JAVA_OPTS stopped Java before running the benchmark." >&2
     exit 2
@@ -123,26 +137,20 @@ else
   fi
   exit 2
 fi
-case " $options " in
-  *' -Xmx'*) ;;
-  *) echo "BENCHMARK_JAVA_OPTS replaces the default heap. Check the effective -Xmx for comparisons." >&2 ;;
-esac
 
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) sep=';'; cpu=${PROCESSOR_IDENTIFIER:-} ;;
   Darwin*) sep=':'; cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true) ;;
-  Linux*) sep=':'; cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1) ;;
+  Linux*)
+    sep=':'
+    cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1)
+    if [ -z "$cpu" ] && command -v lscpu >/dev/null 2>&1; then
+      cpu=$(LC_ALL=C lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1)
+    fi ;;
   *) sep=':'; cpu='' ;;
 esac
 echo "CPU: ${cpu:-unknown}"
 
-# Start with fresh classes and keep the checkout's target/ intact.
-work=$(mktemp -d "${TMPDIR:-/tmp}/html2openxml.XXXXXXXX")
-work=$(CDPATH= cd -P "$work" && pwd -P)
-trap 'rm -rf "$work"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
 # Use the same inputs for the revision label and the isolated Maven build.
 copy_converter() {
   wrapper_jar=.mvn/wrapper/maven-wrapper.jar
@@ -191,16 +199,16 @@ fi
     exit 1
   fi
 
-  classpath="target/classes$sep$(cat target/runtime-classpath.txt)"
-  if ! benchmark_jdk javac -version -cp "$classpath" -d target/benchmark BenchmarkWarmup.java TableConversionBenchmark.java; then
+  classpath="benchmark${sep}target/classes$sep$(cat target/runtime-classpath.txt)"
+  if ! benchmark_jdk javac -version -cp "$classpath" -d benchmark BenchmarkWarmup.java TableConversionBenchmark.java; then
     echo "Benchmark compilation failed. If APIs are missing, check for the v2.x append API and docx4j Texts/TextBlock." >&2
     exit 1
   fi
 )
 
 # Resolve @files, recordings and logs relative to the caller, just like the probe.
-target=$work/target
-if [ "$sep" = ';' ]; then target=$(cygpath -m "$target"); fi
-classpath="$target/benchmark$sep$target/classes$sep$(cat "$work/target/runtime-classpath.txt")"
+build=$work
+if [ "$sep" = ';' ]; then build=$(cygpath -m "$build"); fi
+classpath="$build/benchmark$sep$build/target/classes$sep$(cat "$work/target/runtime-classpath.txt")"
 cd "$invocation"
-benchmark_jdk java "$@" -cp "$classpath" TableConversionBenchmark "$converter"
+benchmark_jdk java "$@" -cp "$classpath" TableConversionBenchmark "$converter" "$harness"

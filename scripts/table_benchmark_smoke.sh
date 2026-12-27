@@ -6,6 +6,10 @@ sh -n scripts/table_benchmark.sh
 tmp=$(mktemp -d)
 log="$tmp/benchmark.log"
 wrapper=./scripts/table_benchmark.sh
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) windows=true; sep=';' ;;
+  *) windows=false; sep=':' ;;
+esac
 # All worktrees and their Git metadata belong to a disposable clone under tmp.
 trap 'rm -rf "$tmp"' EXIT
 
@@ -39,20 +43,28 @@ reject 'Usage: ./scripts/table_benchmark.sh [converter-checkout]' ''
 reject "Cannot open converter directory: $tmp/missing" "$tmp/missing"
 reject "Expected an html2openxml checkout with pom.xml and src/main in $tmp/empty" "$tmp/empty"
 BENCHMARK_JAVA_OPTS=-Dbenchmark.measurements=4 \
-  reject "benchmark.measurements must be an integer between 5 and 100000, got '4'"
+  reject "benchmark.measurements must be between 5 and 100000, got 4"
 BENCHMARK_JAVA_OPTS=-Dbenchmark.warmups=abc \
-  reject "benchmark.warmups must be an integer between 1 and 100000, got 'abc'"
+  reject "benchmark.warmups must be an integer, got 'abc'"
+BENCHMARK_JAVA_OPTS=-Dbenchmark.warmups \
+  reject "Missing value for -Dbenchmark.warmups. Use -Dbenchmark.warmups=1"
 BENCHMARK_JAVA_OPTS=-Dbenchmark.measurements=100001 \
-  reject "benchmark.measurements must be an integer between 5 and 100000, got '100001'"
+  reject "benchmark.measurements must be between 5 and 100000, got 100001"
 BENCHMARK_JAVA_OPTS=-Xmx512 reject "Cannot start Java with BENCHMARK_JAVA_OPTS='-Xmx512'"
 for option in -version --help --dry-run; do
   BENCHMARK_JAVA_OPTS="$option" reject "BENCHMARK_JAVA_OPTS cannot include $option because it skips the benchmark."
+done
+for option in -cp -jar -m; do
+  BENCHMARK_JAVA_OPTS="$option" reject "BENCHMARK_JAVA_OPTS cannot override the benchmark classpath or entry point with $option."
 done
 (
   wrapper="$PWD/scripts/table_benchmark.sh"
   cd "$tmp"
   echo --help > help.args
   BENCHMARK_JAVA_OPTS=@help.args reject "BENCHMARK_JAVA_OPTS stopped Java before running the benchmark."
+  echo '-Dbenchmark.measurements=4' > rounds.args
+  BENCHMARK_JAVA_OPTS=@rounds.args reject "benchmark.measurements must be between 5 and 100000, got 4"
+  if grep -q 'Apache Maven' "$log"; then fail "Invalid @file reached Maven"; fi
   echo keep > existing.csv
   for output in existing.csv missing/results.csv; do
     BENCHMARK_JAVA_OPTS="-Dbenchmark.output=$output" \
@@ -60,6 +72,25 @@ done
   done
   grep -Fxq keep existing.csv || fail "Existing CSV was overwritten"
 )
+
+project="$tmp/project"
+mkdir -p "$project/src/main"
+for version in '' '<version>${revision}</version>'; do
+  echo "<project>$version</project>" > "$project/pom.xml"
+  reject 'Expected an explicit project version of 2 or later in pom.xml.' "$project"
+done
+for xml in '<project>' '<!DOCTYPE project><project/>'; do
+  echo "$xml" > "$project/pom.xml"
+  rc=0
+  "$wrapper" "$project" > "$log" 2>&1 || rc=$?
+  if [[ $rc != 2 ]] || ! grep -q '^Cannot parse pom.xml:' "$log" || grep -Eq 'Cannot start Java|Exception in thread' "$log"; then
+    cat "$log" >&2
+    fail "Malformed XML must report a POM error before Maven"
+  fi
+done
+cp pom.xml "$project/"
+echo 'gitdir: missing' > "$project/.git"
+reject "Cannot determine Git revision in $(cd "$project" && pwd -P)." "$project"
 
 expect_line() {
   grep -Fxq "$1" "$log" || fail "Expected '$1' in the benchmark output"
@@ -104,13 +135,15 @@ fixed='-Xms512m -Xmx512m -Dbenchmark.measurements=5 -Dbenchmark.warmups=1'
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then unset JAVA_HOME; fi
   wrapper="$PWD/scripts/table_benchmark.sh"
   cd "$tmp"
-  BENCHMARK_JAVA_OPTS="$fixed -Duser.language=ar -Duser.country=EG -Dbenchmark.output=results.csv" \
+  BENCHMARK_JAVA_OPTS="$fixed --enable-preview -Duser.language=ar -Duser.country=EG -Dbenchmark.output=results.csv" \
     run_cases "$head" "$head"
 )
-expect_line 'JVM options: [-Xms512m, -Xmx512m, -Dbenchmark.measurements=5, -Dbenchmark.warmups=1, -Duser.language=ar, -Duser.country=EG, -Dbenchmark.output=results.csv]'
-awk -F, '
-  NR == 1 { if ($9 != "median_ms") exit 1; next }
-  NF != 14 || $5 != 1 || $6 != 5 || ($4 == 0 && $12 != 1) { exit 1 }
+expect_line 'JVM options: [-Xms512m, -Xmx512m, -Dbenchmark.measurements=5, -Dbenchmark.warmups=1, --enable-preview, -Duser.language=ar, -Duser.country=EG, -Dbenchmark.output=results.csv]'
+awk -F, -v head="$head" '
+  NR == 1 { if ($9 != "median_ms" || $15 != "scripts_commit") exit 1; next }
+  NF != 19 || $5 != 1 || $6 != 5 || ($4 == 0 && $12 != 1) { exit 1 }
+  !index($15, head) || !$16 || $17 <= 0 || $18 <= 0 || !$19 { exit 1 }
+  ($13 < 3) != ($14 == "") { exit 1 }
   {
     for (i = 7; i <= 11; i++) {
       if ($i !~ /^[0-9]+\.[0-9]+$/ || (i > 7 && $i + 0 < $(i-1) + 0)) exit 1
@@ -130,8 +163,22 @@ cp scripts/{table_benchmark.sh,TableConversionBenchmark.java,BenchmarkWarmup.jav
 wrapper="$repo/scripts/table_benchmark.sh"
 scripts=$head
 if [[ -n $(git -C "$repo" status --porcelain -- scripts) ]]; then
-  scripts="$head-dirty"
+  git -C "$repo" add -- scripts
+  git -C "$repo" -c user.name=Fixture -c user.email=test@example.invalid commit -q --no-gpg-sign -m 'Local harness'
+  scripts=$(git -C "$repo" rev-parse HEAD)
 fi
+for file in table_benchmark.sh BenchmarkPom.java; do
+  echo >> "$repo/scripts/$file"
+  BENCHMARK_JAVA_OPTS=--help reject 'BENCHMARK_JAVA_OPTS cannot include --help because it skips the benchmark.'
+  expect_line "Benchmark scripts: $scripts-dirty"
+  cp "scripts/$file" "$repo/scripts/$file"
+done
+for flag in assume-unchanged skip-worktree; do
+  git -C "$repo" update-index "--$flag" scripts/BenchmarkPom.java
+  BENCHMARK_JAVA_OPTS=--help reject 'BENCHMARK_JAVA_OPTS cannot include --help because it skips the benchmark.'
+  expect_line "Benchmark scripts: $scripts-dirty"
+  git -C "$repo" update-index "--no-$flag" scripts/BenchmarkPom.java
+done
 
 # An untracked archive inside the fixture repository must not inherit its HEAD.
 archive="$repo/archive"
@@ -180,18 +227,16 @@ BENCHMARK_JAVA_OPTS="$fixed" run_cases "$scripts" unknown "$archive"
 (
   src="$PWD/scripts"
   cd "$tmp"
-  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) sep=';' ;; *) sep=':' ;; esac
   classpath="classes$sep$(cat runtime-classpath.txt)"
-  "${bin}javac" -cp "$classpath" -d test "$src"/{BenchmarkWarmup,TableConversionBenchmark,TableConversionBenchmarkTest}.java
+  "${bin}javac" -cp "$classpath" -d test "$src"/{BenchmarkPom,BenchmarkWarmup,TableConversionBenchmark,TableConversionBenchmarkTest}.java
   "${bin}java" -cp "test$sep$classpath" TableConversionBenchmarkTest
 )
 
-# Run the longer comparison checks once, on Linux.
-if [[ ${RUNNER_OS:-} == Windows ]]; then
-  exit 0
+# Git Bash can copy files instead of creating symlinks, including outside CI.
+if ! "$windows"; then
+  ln -s fixtures/scripts/table_benchmark.sh "$tmp/run"
+  wrapper="$tmp/run"
 fi
-ln -s fixtures/scripts/table_benchmark.sh "$tmp/run"
-wrapper="$tmp/run"
 before="$tmp/before"
 
 git -C "$repo" worktree add --detach "$before" v2.0.0
@@ -216,57 +261,61 @@ grep -Eq '^Per case: ([3-8][05]|90) warmups, 21 measurements$' "$log" || fail "U
 touch "$before/src/main/resources/probe.swf"
 git -C "$before" check-ignore -q src/main/resources/probe.swf
 echo '// Local warmup edit' >> "$repo/scripts/BenchmarkWarmup.java"
-BENCHMARK_JAVA_OPTS="$fixed" run_cases "$head-dirty" "$base-dirty" "$before"
+BENCHMARK_JAVA_OPTS="${fixed/warmups=1/warmups=40}" run_cases "$scripts-dirty" "$base-dirty" "$before"
+expect_line 'Warmup: fixed'
+expect_line 'Per case: 40 warmups, 5 measurements'
 cp scripts/BenchmarkWarmup.java "$repo/scripts/"
 
 mv "$before/src/main/resources/probe.swf" "$tmp/"
 touch "$before/src/main/untracked-probe"
 echo '// Local benchmark edit' >> "$repo/scripts/TableConversionBenchmark.java"
-BENCHMARK_JAVA_OPTS='' run_cases "$head-dirty" "$base-dirty" "$before"
+BENCHMARK_JAVA_OPTS='' run_cases "$scripts-dirty" "$base-dirty" "$before"
 expect_line 'JVM options: []'
 grep -Fxq keep "$before/target/keep-probe" || fail "The benchmark removed existing build output"
 [[ ! -e "$before/target/classes" ]] || fail "The benchmark built in the converter checkout"
 
-# Only Java expands @files, so this exercises the Java round check independently.
-(
-  cd "$tmp"
-  echo '-Dbenchmark.measurements=4' > rounds.args
-  BENCHMARK_JAVA_OPTS=@rounds.args \
-    reject "benchmark.measurements must be between 5 and 100000, got 4" "$archive"
-)
-
 git -C "$archive" init -q
-BENCHMARK_JAVA_OPTS="$fixed" run_cases "$head-dirty" unknown "$archive"
+BENCHMARK_JAVA_OPTS="$fixed" run_cases "$scripts-dirty" unknown "$archive"
 git -C "$archive" -c user.name=Fixture -c user.email=test@example.invalid commit -q --no-gpg-sign --allow-empty -m 'No inputs'
-BENCHMARK_JAVA_OPTS="$fixed" run_cases "$head-dirty" unknown "$archive"
+BENCHMARK_JAVA_OPTS="$fixed" run_cases "$scripts-dirty" unknown "$archive"
 
 # Even a committed link can point at contents that Git does not track.
-ln -s "$tmp/resource" "$archive/src/main/resources/linked"
-reject "Cannot resolve converter symlink: src/main/resources/linked" "$archive"
-touch "$tmp/resource"
-git -C "$archive" add -- pom.xml mvnw src
-git -C "$archive" -c user.name=Fixture -c user.email=test@example.invalid commit -q --no-gpg-sign -m 'Linked resource'
-BENCHMARK_JAVA_OPTS="$fixed" run_cases "$head-dirty" "$(git -C "$archive" rev-parse HEAD)-dirty" "$archive"
+if ! "$windows"; then
+  ln -s "$tmp/resource" "$archive/src/main/resources/linked"
+  reject "Cannot resolve converter symlink: src/main/resources/linked" "$archive"
+  touch "$tmp/resource"
+  git -C "$archive" add -- pom.xml mvnw src
+  git -C "$archive" -c user.name=Fixture -c user.email=test@example.invalid commit -q --no-gpg-sign -m 'Linked resource'
+  BENCHMARK_JAVA_OPTS="$fixed" run_cases "$scripts-dirty" "$(git -C "$archive" rev-parse HEAD)-dirty" "$archive"
+fi
 
 expect_failure() {
   local rc=0
-  BENCHMARK_JAVA_OPTS="$fixed" "$wrapper" "$archive" > "$log" 2>&1 || rc=$?
+  (cd "$tmp" && BENCHMARK_JAVA_OPTS="$fixed -Dbenchmark.output=failed.csv ${2:-}" "$wrapper" "$archive") \
+    2>&1 | tr -d '\r' > "$log" || rc=$?
   if [[ $rc != 1 ]] || ! grep -Fq "$1" "$log"; then
     cat "$log" >&2
     fail "Expected exit 1 and '$1', got exit $rc"
   fi
+  [[ ! -e "$tmp/failed.csv" ]] || fail "Failed benchmark left an empty CSV"
 }
 
-# Corrupt only the untimed pass after six cases x (one warmup + five measurements).
+# Corrupt either the first six warmups or the untimed pass after 6 x (1 + 5) conversions.
 converter="$archive/src/main/java/com/denisfesenko/converter/HtmlToOpenXMLConverter.java"
 awk '
   { print }
   /public class HtmlToOpenXMLConverter / { print "    private static int tables;" }
   /public WordprocessingMLPackage convert\(String html, / {
-    print "        if (html.startsWith(\"<table>\") && ++tables > 36) html = html.replaceFirst(\"cell\", \"late\");"
+    print "        if (html.startsWith(\"<table>\")) {"
+    print "            boolean early = Boolean.getBoolean(\"probe.early\");"
+    print "            if (early ? ++tables <= 6 : ++tables > 36)"
+    print "                html = html.replaceFirst(\"cell\", early ? \"early\" : \"late\");"
+    print "        }"
   }
 ' "$converter" > "$tmp/late.java"
 mv "$tmp/late.java" "$converter"
+expect_failure "expected paragraph 'cell', got paragraph 'early'" -Dprobe.early=true
+if grep -q '^Per case:' "$log"; then fail "Invalid first warmup reached measurements"; fi
 expect_failure "expected paragraph 'cell', got paragraph 'late'"
 expect_line 'Per case: 1 warmup, 5 measurements'
 

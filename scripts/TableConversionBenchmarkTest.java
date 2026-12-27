@@ -9,6 +9,17 @@ import java.util.List;
 /** Checks benchmark bookkeeping and validation without relying on JVM timing. */
 public class TableConversionBenchmarkTest {
     public static void main(String[] args) throws InvalidFormatException {
+        // A NUL cannot be passed through the shell, but every file system rejects it.
+        System.setProperty("benchmark.output", "invalid\0file.csv");
+        try {
+            BenchmarkPom.outputPath();
+            throw new AssertionError("Accepted an invalid CSV path");
+        } catch (IllegalArgumentException e) {
+            check(e.getMessage().startsWith("Invalid benchmark.output:"), e.getMessage());
+        } finally {
+            System.clearProperty("benchmark.output");
+        }
+
         var cycles = new Collector("ZGC Cycles");
         var pauses = new Collector("ZGC Pauses");
         var other = new Collector("G1 Young Generation");
