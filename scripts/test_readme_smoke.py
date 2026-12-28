@@ -1,13 +1,15 @@
-from io import BytesIO
+from io import BytesIO, StringIO
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
 
 from readme_smoke import (build_paths, check_bytecode, check_docx, check_installation,
-                          check_java, fenced_blocks, release_version, usage_source)
+                          check_java, fenced_blocks, release_version, runtime_jars, usage_source)
 
 
 CHANGELOG = """## 2.11.0 — Unreleased
@@ -184,6 +186,33 @@ class ArtifactTest(unittest.TestCase):
             build_paths(root, pom, "lib", "1")
 
 
+class RuntimeJarsTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        root = Path(work.name).resolve()
+        self.jar = root / "library.jar"
+        self.jar.write_bytes(archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
+        self.dependency = root / "dependency.jar"
+        self.classpath = root / "runtime-classpath.txt"
+        self.classpath.write_text(str(self.dependency), encoding="utf-8")
+
+    def test_reject_java_17_dependency(self):
+        self.dependency.write_bytes(archive({"B.class": bytes.fromhex("cafebabe0000003d")}).getvalue())
+        with self.assertRaisesRegex(RuntimeError, r"dependency\.jar: B\.class .*major=61"):
+            runtime_jars(self.jar, self.classpath)
+
+    def test_ignore_blank_and_trailing_entries(self):
+        self.dependency.write_bytes(archive({}).getvalue())
+        entries = ["", " \t", str(self.dependency), ""]
+        self.classpath.write_text(os.pathsep.join(entries), encoding="utf-8")
+        self.assertEqual([self.jar, self.dependency], runtime_jars(self.jar, self.classpath))
+
+    def test_missing_dependency(self):
+        with self.assertRaisesRegex(RuntimeError, r"Missing JAR: .*dependency\.jar"):
+            runtime_jars(self.jar, self.classpath)
+
+
 class ReleaseTest(unittest.TestCase):
     def test_maintenance_branch(self):
         log = "## 3.0.0 — 2025-01-01\n## 2.3.1 — 2025-02-01\n## 2.3.0 — 2024-12-01"
@@ -219,6 +248,29 @@ class UsageTest(unittest.TestCase):
 
 
 class JavaVersionTest(unittest.TestCase):
+    @patch("readme_smoke.subprocess.run")
+    def test_unset_or_blank_expected_java_warns(self, run):
+        run.return_value.stdout = 'openjdk version "17.0.12"'
+        for env in ({}, {"EXPECTED_JAVA": "  "}):
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                with patch("sys.stderr", new_callable=StringIO) as warnings:
+                    check_java("java")
+                self.assertIn("EXPECTED_JAVA not set. Version not verified", warnings.getvalue())
+
+    @patch.dict("os.environ", EXPECTED_JAVA=" 11\t")
+    @patch("readme_smoke.subprocess.run")
+    def test_strip_expected_java(self, run):
+        run.return_value.stdout = 'openjdk version "11.0.24"'
+        check_java("java")
+
+    @patch.dict("os.environ", clear=True)
+    @patch("readme_smoke.subprocess.run")
+    def test_legacy_java(self, run):
+        for tool, banner in (("java", 'java version "1.8.0_411"'), ("javac", "javac 1.8.0_411")):
+            run.return_value.stdout = banner
+            with self.subTest(tool=tool), self.assertRaisesRegex(RuntimeError, r"Legacy Java 1\.8.*Java 11"):
+                check_java(tool)
+
     @patch.dict("os.environ", EXPECTED_JAVA="11")
     @patch("readme_smoke.subprocess.run")
     def test_runtime_and_compiler(self, run):

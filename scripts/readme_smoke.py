@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -169,6 +170,19 @@ def check_bytecode(jar, require_classes=False):
         raise RuntimeError(f"No base classes in {jar}")
 
 
+def runtime_jars(jar, classpath_file):
+    if not classpath_file.is_file():
+        raise RuntimeError(f"Generate the runtime classpath at {classpath_file}")
+    entries = classpath_file.read_text(encoding="utf-8").strip().split(os.pathsep)
+    jars = [jar]
+    jars.extend(Path(item).resolve() for item in entries if item.strip())
+    for path in jars:
+        if not path.is_file():
+            raise RuntimeError(f"Missing JAR: {path}")
+        check_bytecode(path, require_classes=path == jar)
+    return jars
+
+
 def check_docx(path):
     if isinstance(path, Path) and not path.is_file():
         raise RuntimeError(f"README example did not create {path}")
@@ -192,10 +206,14 @@ def check_java(tool):
     result = subprocess.run([tool, "-version"], check=True, timeout=30, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(result.stdout.strip())
-    expected = os.environ.get("EXPECTED_JAVA")
-    match = re.search(r'(?:version "|javac )(\d+)', result.stdout)
+    expected = os.environ.get("EXPECTED_JAVA", "").strip()
+    match = re.search(r'(?:version "|javac )(1\.\d+|\d+)', result.stdout)
+    if match and match[1].startswith("1."):
+        raise RuntimeError(f"Legacy Java {match[1]} detected for {tool}. Java 11 or later is required")
     if expected and (not match or match[1] != expected):
         raise RuntimeError(f"Expected Java {expected} for {tool}")
+    if not expected:
+        print(f"WARNING: EXPECTED_JAVA not set. Version not verified for {tool}", file=sys.stderr)
 
 
 def usage_source(readme):
@@ -234,19 +252,12 @@ def main():
     check_installation(readme, changelog, group, artifact, version)
 
     jar, classpath_file = build_paths(root, pom, artifact, version)
-    if not classpath_file.is_file():
-        raise RuntimeError(f"Generate the runtime classpath at {classpath_file}")
-    entries = classpath_file.read_text(encoding="utf-8").strip().split(os.pathsep)
-    dependencies = [Path(item).resolve() for item in entries if item.strip()]
-    for path in [jar, *dependencies]:
-        if not path.is_file():
-            raise RuntimeError(f"Missing JAR: {path}")
-        check_bytecode(path, require_classes=path == jar)
+    jars = runtime_jars(jar, classpath_file)
 
     java_home = os.environ.get("JAVA_HOME")
     java = str(Path(java_home) / "bin" / "java") if java_home else "java"
     javac = str(Path(java_home) / "bin" / "javac") if java_home else "javac"
-    classpath = os.pathsep.join(map(str, [jar, *dependencies]))
+    classpath = os.pathsep.join(map(str, jars))
     check_java(java)
     check_java(javac)
     with tempfile.TemporaryDirectory(prefix="html2openxml-readme-") as work:
