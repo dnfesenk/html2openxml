@@ -65,6 +65,7 @@ jobs:
       - name: Compile README with --release 11 and run on Java ${{ matrix.runtime }}
         env:
           EXPECTED_JAVA: ${{ matrix.runtime }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: python3 scripts/readme_smoke.py
 
       - name: Upload test reports on failure

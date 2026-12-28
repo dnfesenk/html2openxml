@@ -39,12 +39,36 @@ dependencies {
 
 
 class InstallationTest(unittest.TestCase):
-    def check(self, readme=README, version="2.10.0", changelog=CHANGELOG):
-        check_installation(readme, changelog, "example", "lib", version)
+    def check(self, readme=README, version="2.10.0", changelog=CHANGELOG, release_tag=None):
+        check_installation(readme, changelog, "example", "lib", version, release_tag)
 
     def test_highest_dated_release_and_next_snapshot(self):
         self.check()
         self.check(version="2.11.0-SNAPSHOT")
+
+    def test_release_tag_matches_exact_release_version(self):
+        self.check(release_tag="v2.10.0")
+        for tag in ("v2.9.0", "2.10.0", "v2.010.0", "v2.10.0-rc1"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Release tag"):
+                self.check(release_tag=tag)
+
+    def test_snapshot_cannot_be_tagged(self):
+        self.check(version="2.11.0-SNAPSHOT", release_tag="")
+        for tag in ("v2.10.0", "v2.11.0", "v2.11.0-SNAPSHOT"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Release tag"):
+                self.check(version="2.11.0-SNAPSHOT", release_tag=tag)
+
+    def test_release_tag_requires_dated_heading(self):
+        with self.assertRaisesRegex(RuntimeError, "dated release"):
+            self.check(README.replace("2.10.0", "2.11.0"), version="2.11.0", release_tag="v2.11.0")
+
+    def test_release_tag_requires_all_three_dependencies(self):
+        for prefix, error in (("<version>", "Maven version"),
+                              ("'example:lib:", "groovy"),
+                              ('"example:lib:', "kotlin")):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(RuntimeError, error):
+                stale = README.replace(f"{prefix}2.10.0", f"{prefix}2.9.0")
+                self.check(stale, release_tag="v2.10.0")
 
     def test_reject_invalid_versions(self):
         for version in ("2.10.0-SNAPSHOT", "2.9.0-SNAPSHOT", "2.11.0", "2.11.0-RC1", "2.11"):
@@ -185,6 +209,14 @@ class ArtifactTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_new_minor_on_older_major(self):
+        log = ("## 3.0.0 — 2025-04-01\n## 2.5.0 — 2025-03-01\n"
+               "## 2.3.1 — 2025-02-01\n## 2.3.0 — 2025-01-01")
+        self.assertEqual("2.3.1", release_version(log, "2.4.0-SNAPSHOT"))
+        self.assertEqual("3.0.0", release_version(log, "4.0.0-SNAPSHOT"))
+        with self.assertRaisesRegex(RuntimeError, "must follow"):
+            release_version(log, "2.3.1-SNAPSHOT")
+
     def test_maintenance_branch(self):
         log = "## 3.0.0 — 2025-01-01\n## 2.3.1 — 2025-02-01\n## 2.3.0 — 2024-12-01"
         for version in ("2.3.1", "2.3.2-SNAPSHOT"):

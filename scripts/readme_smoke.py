@@ -104,7 +104,10 @@ def release_version(changelog, version):
         raise RuntimeError(f"Expected POM version X.Y.Z or X.Y.Z-SNAPSHOT, got {version}")
     current = tuple(map(int, pom[1].split(".")))
     # A maintenance branch can contain changelog entries from newer release lines.
-    latest = next((v for v in releases if v[:2] == current[:2]), releases[0])
+    latest = next((v for v in releases if v[:2] == current[:2]), None)
+    if latest is None:
+        # A new minor can still follow an earlier release of the same major.
+        latest = next((v for v in releases if v[0] == current[0] and v < current), releases[0])
     if pom[2]:
         if current <= latest:
             raise RuntimeError(f"Snapshot {version} must follow the last release in its line")
@@ -113,12 +116,15 @@ def release_version(changelog, version):
     return ".".join(map(str, latest))
 
 
-def check_installation(readme, changelog, group, artifact, version):
+def check_installation(readme, changelog, group, artifact, version, release_tag=None):
     examples = fenced_blocks(readme, "Installation")
     if sorted(lang for lang, _ in examples) != ["groovy", "kotlin", "xml"]:
         raise RuntimeError("Expected exactly one xml, groovy and kotlin installation example")
     examples = dict(examples)
     release = release_version(changelog, version)
+    if release_tag and (release_tag != f"v{release}" or version != release):
+        raise RuntimeError(f"Release tag {release_tag!r} must match POM version {version} "
+                           f"and dated changelog release {release}")
     try:
         xml = ET.fromstring(examples["xml"].strip())
     except ET.ParseError as error:
@@ -231,7 +237,7 @@ def main():
         coordinates.append(value)
     group, artifact, version = coordinates
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
-    check_installation(readme, changelog, group, artifact, version)
+    check_installation(readme, changelog, group, artifact, version, os.environ.get("RELEASE_TAG"))
 
     jar, classpath_file = build_paths(root, pom, artifact, version)
     if not classpath_file.is_file():

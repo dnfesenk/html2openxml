@@ -72,7 +72,10 @@ try {
 The [workflow](.github/workflows/ci.yml) runs on pull requests, pushes to `main`, tags matching
 `v*`, and manual triggers. Each job runs `mvn verify`, builds the runtime classpath, and
 sets `EXPECTED_JAVA` for the smoke check. The Java 17 job runs the
-[Python tests](scripts/test_readme_smoke.py) before Maven.
+[Python tests](scripts/test_readme_smoke.py) before Maven. On `v*` tags, the smoke check
+also requires the tag to match the release version in the POM, all three README dependencies
+and a dated changelog heading. To check a proposed tag locally, set `RELEASE_TAG=vX.Y.Z`
+when running the smoke check.
 
 | Smoke check runtime | Build JDK | JUnit suite | Python tests |
 | --- | --- | --- | --- |
@@ -103,8 +106,10 @@ once each in descending numeric order as `## X.Y.Z — YYYY-MM-DD` using the UTC
 Use `Unreleased` instead of a date for pending changes. Omit leading zeros and future dates.
 
 The README must use the highest dated version in the POM's `X.Y` series. The POM version
-must match it or be a newer `X.Y.Z-SNAPSHOT`. For a new series without a dated release,
-the snapshot must follow the highest dated release overall and the README must use that release.
+must match it or be a newer `X.Y.Z-SNAPSHOT`. For a snapshot on a new minor line, use the
+highest dated version below it with the same major. For example, `2.4.0-SNAPSHOT` can use
+`2.3.1` even after `3.0.0` ships. A snapshot starting a new major must follow the highest
+dated release overall and the README must use that release.
 
 ## Publishing (maintainers)
 
@@ -129,18 +134,34 @@ Add this `central` server entry under `<servers>` in `~/.m2/settings.xml`.
 
 ### Release checklist
 
-1. On a release branch, update the version in `pom.xml` and all three README dependencies.
-   Add the dated changelog heading and run the [local checks](#local-checks). Don't merge
-   into `main` until the artifact is available on Maven Central.
-2. With JDK 17 or later, run `mvn -Prelease deploy -Dcentral.skipUpload=true -Dgpg.skip=true`.
-   Inspect the unsigned bundle at `target/central-publishing/central-bundle.zip`.
-3. Tag the release commit as `vX.Y.Z`, push the tag, and wait for tag CI to pass.
-4. From a clean checkout of that tag, export the token variables and run `mvn -Prelease deploy`
-   to sign and upload the release. Wait for validation.
-   - If validation fails, drop the failed deployment in the Portal and fix the cause.
-     If the fix needs a new commit, use a new version and tag. Remove the changelog
-     heading for the abandoned version and move its notes to the new release. Update the POM and README
-     and repeat the checks. Leave existing tags intact.
+1. On a release branch, set `pom.xml` and all three README dependencies to `X.Y.Z`.
+   **Before tagging**, commit these changes with the changelog heading `## X.Y.Z — YYYY-MM-DD`.
+   Use the UTC calendar date on which you create the tag (`date -u +%Y-%m-%d`). A local date
+   ahead of UTC will fail the future-date check. Run the [local checks](#local-checks).
+   Wait until the artifact is available on Maven Central before merging into `main`.
+2. In the deployment shell with JDK 17 or later, check that both token variables are exported
+   before the signed dry run. This command checks for missing values without printing them.
+   It skips the upload, so it cannot authenticate the token.
+
+   ```sh
+   python3 -c '
+   import os
+   for name in ("CENTRAL_TOKEN_USERNAME", "CENTRAL_TOKEN_PASSWORD"):
+       if not os.environ.get(name, "").strip():
+           raise SystemExit(f"Missing or empty {name}")
+   ' && mvn -Prelease deploy -Dcentral.skipUpload=true
+   ```
+
+   Stop on any failure. Confirm that Maven created a fresh bundle and skipped the upload.
+   Maven's offline mode (`-o`) skips bundle creation. Check `target/central-publishing/central-bundle.zip`
+   for the POM, library, sources and Javadoc JARs and their `.asc` signatures.
+3. Recheck the UTC date. If it changed, update the heading, commit and repeat the checks
+   and signed dry run. Tag the verified commit as `vX.Y.Z`, push the tag and wait for tag CI
+   to pass. If a fix requires a new commit, follow [Abandoned tags](#abandoned-tags).
+4. From a clean checkout of that tag with the token variables exported, run
+   `mvn -Prelease deploy` to sign and upload the release. Wait for validation.
+   If validation fails, drop the failed deployment in the Portal and fix the cause.
+   If the fix requires a new commit, follow [Abandoned tags](#abandoned-tags).
 5. Because `autoPublish` is disabled, publish manually in the Central Portal after validation.
    Verify that Maven Central serves both the POM and JAR.
 6. Merge the release branch with a merge commit to preserve the tag. Run
@@ -149,3 +170,10 @@ Add this `central` server entry under `<servers>` in `~/.m2/settings.xml`.
 7. Create a GitHub release from the existing tag with the corresponding changelog notes.
 8. In a follow-up change, set the POM to the next development version (`X.Y.Z-SNAPSHOT`).
    Leave the README dependencies at the published version.
+
+### Abandoned tags
+
+Leave the original tag intact. Never move, delete or reuse it, and never create a GitHub
+release for it. Mark it in the release pull request or tracking issue with
+`Abandoned vX.Y.Z`, the reason and the replacement tag. Move the notes to the new version,
+remove the abandoned changelog heading and restart the checklist with the new version and tag.
