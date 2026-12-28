@@ -10,6 +10,7 @@ import org.docx4j.XmlUtils;
 import org.docx4j.dml.wordprocessingDrawing.Inline;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
+import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.Body;
 import org.docx4j.wml.Drawing;
 import org.docx4j.wml.P;
@@ -130,6 +131,56 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void refreshingLayoutDuringAHandlerDoesNotChangeSubsequentConversions() throws Exception {
+        for (boolean fail : List.of(false, true)) {
+            var target = twoSections();
+            var failure = new IllegalArgumentException("handler failed");
+            var custom = withMarker(pkg -> {
+                pkg.getDocumentModel().refresh();
+                if (fail) throw failure;
+            });
+            if (fail) {
+                assertSame(failure, assertThrows(IllegalArgumentException.class,
+                        () -> custom.renderBlocks("<marker></marker>", target)));
+            } else {
+                custom.renderBlocks("<marker></marker>", target);
+            }
+            converter.convert("<table><tr><td>cell</td></tr></table>", target);
+            var table = (Tbl) target.getMainDocumentPart().getContent().get(1);
+            assertEquals(BigInteger.valueOf(4000), table.getTblGrid().getGridCol().get(0).getW());
+        }
+    }
+
+    @Test
+    void replacingTheMainPartIsRejectedAndRestoresTheOriginalShortcut() throws Exception {
+        var target = converter.convert("prefix");
+        var original = target.getMainDocumentPart();
+        var replacement = new MainDocumentPart();
+        var custom = withMarker(pkg -> pkg.setPartShortcut(replacement, Namespaces.DOCUMENT));
+        assertThrows(IllegalStateException.class, () -> custom.renderBlocks("<marker></marker>", target));
+        assertSame(original, target.getMainDocumentPart());
+        assertEquals("prefix", TextUtils.getText(original.getJaxbElement()));
+    }
+
+    @Test
+    void customBlockAfterXPathInAListItemKeepsContinuationIndentation() throws Exception {
+        var target = converter.convert("prefix");
+        var custom = withMarker(pkg -> {
+            var main = pkg.getMainDocumentPart();
+            assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", false));
+            main.addParagraphOfText("continuation");
+        });
+        var blocks = custom.renderBlocks("<ol><li>item<marker></marker></li></ol>", target);
+        assertEquals(2, blocks.size());
+        assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+        var continuation = (P) blocks.get(1);
+        assertEquals("continuation", TextUtils.getText(continuation));
+        assertNull(continuation.getPPr().getNumPr());
+        assertEquals(BigInteger.valueOf(720), continuation.getPPr().getInd().getLeft());
+        assertEquals("prefix", TextUtils.getText(RunUtils.getCurrentParagraph(target)));
+    }
+
+    @Test
     void sectionChangesAndOutputParentDoNotEscapeTheHandler() throws Exception {
         var target = converter.convert("original");
         var original = target.getMainDocumentPart().getJaxbElement().getBody();
@@ -140,7 +191,8 @@ class IsolatedHandlerTest {
             body.getSectPr().getPgSz().setW(BigInteger.ONE);
             pkg.getMainDocumentPart().addParagraphOfText("marker");
         });
-        var blocks = custom.renderBlocks("<marker></marker>", target);
+        var blocks = custom.renderBlocks("<marker></marker><marker></marker>", target);
+        assertEquals(2, blocks.size());
         assertEquals(width, original.getSectPr().getPgSz().getW());
         var detached = assertInstanceOf(Body.class, ((P) blocks.get(0)).getParent());
         assertNull(detached.getParent());

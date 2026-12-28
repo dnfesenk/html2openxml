@@ -171,6 +171,29 @@ class ImplicitParagraphContentTest {
     }
 
     @Test
+    void isolatedImageStartsAnAlignedBlockWithItsCaptionAndKeepsFollowingTextSeparate() throws Exception {
+        var converter = new HtmlToOpenXMLConverter();
+        var target = converter.convert("original");
+        var blocks = converter.renderBlocks("<div>before</div><div style='text-align:center'>"
+                + image() + "caption</div><div>after</div>", target);
+        assertEquals(3, blocks.size());
+        assertEquals("before", org.docx4j.TextUtils.getText(blocks.get(0)));
+        var paragraph = (P) blocks.get(1);
+        assertEquals(JcEnumeration.CENTER, paragraph.getPPr().getJc().getVal());
+        assertInstanceOf(Drawing.class, ((R) paragraph.getContent().get(0)).getContent().get(0));
+        assertEquals("caption", org.docx4j.TextUtils.getText(paragraph));
+        assertEquals("after", org.docx4j.TextUtils.getText(blocks.get(2)));
+        assertNull(((P) blocks.get(2)).getPPr());
+        assertEquals("original", org.docx4j.TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void ignoredImageStillRequiresAMainPartWhenAppending() {
+        assertThrows(NullPointerException.class, () -> new HtmlToOpenXMLConverter()
+                .convert("<img src='unsupported'>", new WordprocessingMLPackage()));
+    }
+
+    @Test
     void internalStyleTagCannotBeRegisteredAsACustomHandler() {
         TagHandler handler = new com.denisfesenko.handler.BoldHandler();
         assertThrows(IllegalArgumentException.class,

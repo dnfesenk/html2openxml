@@ -128,10 +128,17 @@ public class HtmlToOpenXMLConverter {
      * can remain, and embedded images still count towards the document image limit.
      * Discard the package if rollback is required.
      *
-     * <p>Custom handlers and table conversion temporarily use the main part for block writes.
-     * This resets its XPath binder. A replacement body supplies the new blocks on success.
-     * Section and page layout edits are unsupported. Avoid iterating the main content or
-     * using the same package concurrently during rendering.
+     * <p>Custom handlers and table conversion see only the fragment in the main part.
+     * A replacement body supplies the new blocks on success. Document-level edits such as
+     * background and page layout changes are discarded. Replacing the main part is unsupported.
+     * Handlers that allocate identifiers such as bookmark IDs must account for the whole document.
+     *
+     * <p>Each callback resets the XPath binder. Repeated XPath queries can rebuild the growing
+     * fragment on every call and take quadratic time. After rendering, the next XPath query
+     * can invalidate previously obtained JAXB references. Handlers can also initialize the
+     * cached document model. Call {@code wordMLPackage.getDocumentModel().refresh()} after
+     * adding, replacing or removing sections. Avoid iterating the main content or using the
+     * same package concurrently during rendering.
      */
     List<Object> renderBlocks(String html, WordprocessingMLPackage wordMLPackage) {
         Document document = Jsoup.parseBodyFragment(html);
@@ -198,7 +205,7 @@ public class HtmlToOpenXMLConverter {
             }
 
             private void handleImage(Node node, TagHandler handler) {
-                int previousBlockCount = output.getContent().size();
+                int previousBlockCount = output.blockCount();
                 P previousParagraph = output.lastParagraph();
                 int previousParagraphSize = previousParagraph == null ? 0 : previousParagraph.getContent().size();
                 Node block = InlineCss.closestBlock(node);
@@ -212,8 +219,8 @@ public class HtmlToOpenXMLConverter {
                 invoke(node, handler);
                 List<Object> content = output.getContent();
                 P paragraph = output.lastParagraph();
-                boolean added = paragraph != null && (paragraph == previousParagraph
-                        ? paragraph.getContent().size() > previousParagraphSize : !paragraph.getContent().isEmpty());
+                boolean sameParagraph = paragraph == previousParagraph || content.size() == previousBlockCount;
+                boolean added = paragraph != null && paragraph.getContent().size() > (sameParagraph ? previousParagraphSize : 0);
                 if (added) {
                     indentListContinuation(node, paragraph);
                     InlineCss.alignImplicitParagraph(node, paragraph);
@@ -349,12 +356,15 @@ public class HtmlToOpenXMLConverter {
                         ? Hyperlinks.enclosingAnchor(node) : null;
                 if (anchor == null || !hyperlinks.hasTarget(anchor)) return handleNode(node, false);
 
+                int previousBlockCount = output.blockCount();
                 P previous = output.lastParagraph();
                 int size = previous == null ? 0 : previous.getContent().size();
                 FilterResult result = handleNode(node, handler.getClass() == BreakHandler.class);
                 P paragraph = output.lastParagraph();
                 if (paragraph != null) {
-                    hyperlinks.wrapContent(anchor, paragraph, paragraph == previous ? size : 0, wordMLPackage);
+                    // A handler's first XPath query can recreate the paragraph in place.
+                    boolean sameParagraph = paragraph == previous || output.blockCount() == previousBlockCount;
+                    hyperlinks.wrapContent(anchor, paragraph, sameParagraph ? size : 0, wordMLPackage);
                 }
                 return result;
             }

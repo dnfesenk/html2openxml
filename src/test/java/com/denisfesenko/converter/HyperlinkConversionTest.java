@@ -1,5 +1,6 @@
 package com.denisfesenko.converter;
 
+import com.denisfesenko.core.TagHandler;
 import com.denisfesenko.handler.ParagraphHandler;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.TextUtils;
@@ -13,6 +14,7 @@ import org.docx4j.wml.Tc;
 import org.docx4j.wml.Tr;
 import org.docx4j.wml.R;
 import org.docx4j.wml.Text;
+import org.jsoup.nodes.Node;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -21,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -28,6 +31,56 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 class HyperlinkConversionTest {
+    private static HtmlToOpenXMLConverter withXPathHandler() {
+        return new HtmlToOpenXMLConverter(Map.of("x", new TagHandler() {
+            public boolean isRepeatable() { return true; }
+
+            public void handleTag(Node node, WordprocessingMLPackage target) {
+                assertDoesNotThrow(() -> target.getMainDocumentPart().getJAXBNodesViaXPath("//w:p", false));
+            }
+        }));
+    }
+
+    @Test
+    void firstXPathQueryInsideALinkKeepsExistingTextOutsideOnAppend() throws Exception {
+        var converter = withXPathHandler();
+        var target = converter.convert("before ");
+        converter.convert("<a href='https://example.org'><x>link</x></a> tail", target);
+
+        var bytes = new ByteArrayOutputStream();
+        target.save(bytes);
+        var main = WordprocessingMLPackage.load(new ByteArrayInputStream(bytes.toByteArray())).getMainDocumentPart();
+        var paragraph = (P) main.getContent().get(0);
+        assertEquals("before link tail", TextUtils.getText(paragraph));
+        var links = linksIn(paragraph);
+        assertEquals(1, links.size());
+        assertEquals("link", TextUtils.getText(links.get(0)));
+    }
+
+    @Test
+    void xpathRebuildsKeepSeparateAnchorsAndGroupRunsOfOneLink() throws Exception {
+        var converter = withXPathHandler();
+        String html = "<ol><li><a href='https://example.org/one'>one</a> mid "
+                + "<a href='https://example.org/two'><x>two<b> bold</b></x></a> tail</li></ol>";
+        for (boolean isolated : List.of(false, true)) {
+            var target = WordprocessingMLPackage.createPackage();
+            var main = target.getMainDocumentPart();
+            var blocks = isolated ? converter.renderBlocks(html, target)
+                    : converter.convert(html, target).getMainDocumentPart().getContent();
+            var paragraph = (P) blocks.get(0);
+            assertNotNull(paragraph.getPPr().getNumPr());
+            assertEquals("one mid two bold tail", TextUtils.getText(paragraph));
+            var links = linksIn(paragraph);
+            assertEquals(2, links.size());
+            assertEquals("one", TextUtils.getText(links.get(0)));
+            assertEquals("two bold", TextUtils.getText(links.get(1)));
+            assertEquals(2, links.get(1).getContent().size());
+            assertEquals("https://example.org/two", main.getRelationshipsPart()
+                    .getRelationshipByID(links.get(1).getId()).getTarget());
+            if (isolated) assertTrue(main.getContent().isEmpty());
+        }
+    }
+
     @Test
     void serializesExternalLinksAndPreservesInlineFormatting() throws Exception {
         var doc = new HtmlToOpenXMLConverter().convert("<p>Before <a href='https://example.org/a?x=1&amp;y=2'>"
