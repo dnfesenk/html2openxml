@@ -5,6 +5,7 @@ import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.StyleDefinitionsPart;
 import org.docx4j.wml.BooleanDefaultTrue;
+import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.ObjectFactory;
 import org.docx4j.wml.P;
 import org.docx4j.wml.PPr;
@@ -112,43 +113,45 @@ public final class RunUtils {
         return type == null ? "paragraph" : type;
     }
 
+    // ConversionOutput binds a detached body only while rendering isolated blocks.
+    // Standalone handlers and ordinary appends continue to use the main document.
+    private static List<Object> blocks(WordprocessingMLPackage wordPackage) {
+        Object output = wordPackage.getUserData(RunUtils.class.getName());
+        return output instanceof ContentAccessor ? ((ContentAccessor) output).getContent()
+                : wordPackage.getMainDocumentPart().getContent();
+    }
+
     /**
-     * Creates a new paragraph element with the given paragraph properties and adds it to the main document part of the
-     * WordprocessingMLPackage.
+     * Adds a new paragraph with the given properties to the current output.
      *
-     * @param wordMLPackage the WordprocessingMLPackage to add the paragraph to
-     * @param pPr           the paragraph properties to set on the paragraph
+     * @param wordMLPackage the target package
+     * @param pPr the paragraph properties to set on the paragraph
      */
     public static void createParagraph(WordprocessingMLPackage wordMLPackage, PPr pPr) {
         P paragraph = OBJECT_FACTORY.createP();
         if (pPr != null) {
             paragraph.setPPr(pPr);
         }
-        wordMLPackage.getMainDocumentPart().getContent().add(paragraph);
+        blocks(wordMLPackage).add(paragraph);
     }
 
     /**
-     * Gets the current paragraph element from the main document part of the WordprocessingMLPackage. If the main
-     * document part is empty, a new paragraph element is created and returned.
+     * Gets the last paragraph of the current output, creating one if empty or ending in another block.
      *
-     * @param wordMLPackage the WordprocessingMLPackage to get the current paragraph from
+     * @param wordMLPackage the target package
      * @return the current paragraph element
      */
     public static P getCurrentParagraph(WordprocessingMLPackage wordMLPackage) {
-        List<Object> content = wordMLPackage.getMainDocumentPart().getContent();
-        if (content.isEmpty()) {
-            return createAndAddParagraph(wordMLPackage);
+        List<Object> content = blocks(wordMLPackage);
+        if (!content.isEmpty()) {
+            Object last = content.get(content.size() - 1);
+            if (last instanceof P) return (P) last;
         }
-        Object lastElement = content.get(content.size() - 1);
-        if (lastElement instanceof P) {
-            return (P) lastElement;
-        }
-        return createAndAddParagraph(wordMLPackage);
+        return createAndAddElement(content, ObjectFactory::createP);
     }
 
     /**
-     * Gets the current run element from the current paragraph element in the main document part of the
-     * WordprocessingMLPackage. If the current paragraph is empty, a new run element is created and returned.
+     * Returns the last run in the current paragraph, creating a run if needed.
      *
      * @param wordMLPackage the WordprocessingMLPackage to get the current run from
      * @return the current run element
@@ -164,7 +167,7 @@ public final class RunUtils {
     }
 
     /**
-     * Gets the current run properties from the current run element in the main document part of the WordprocessingMLPackage.
+     * Gets the current run properties from the current output paragraph.
      * If the current run has no properties, a new RPr element is created and set on the current run element.
      *
      * @param wordMLPackage the WordprocessingMLPackage to get the current run properties from
@@ -198,16 +201,6 @@ public final class RunUtils {
      */
     public static ObjectFactory getObjectFactory() {
         return OBJECT_FACTORY;
-    }
-
-    /**
-     * Creates a new paragraph element and adds it to the main document part of the WordprocessingMLPackage.
-     *
-     * @param wordMLPackage the WordprocessingMLPackage to add the paragraph to
-     * @return the new paragraph element
-     */
-    private static P createAndAddParagraph(WordprocessingMLPackage wordMLPackage) {
-        return createAndAddElement(wordMLPackage.getMainDocumentPart().getContent(), ObjectFactory::createP);
     }
 
     /**

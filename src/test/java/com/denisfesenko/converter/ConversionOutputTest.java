@@ -1,0 +1,238 @@
+package com.denisfesenko.converter;
+
+import com.denisfesenko.core.TagHandler;
+import com.denisfesenko.util.RunUtils;
+import org.docx4j.TextUtils;
+import org.docx4j.XmlUtils;
+import org.docx4j.dml.wordprocessingDrawing.Inline;
+import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.docx4j.openpackaging.parts.WordprocessingML.BinaryPartAbstractImage;
+import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
+import org.docx4j.wml.Drawing;
+import org.docx4j.wml.P;
+import org.docx4j.wml.R;
+import org.docx4j.wml.Tbl;
+import org.jsoup.nodes.Node;
+import org.junit.jupiter.api.Test;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ConversionOutputTest {
+    private final HtmlToOpenXMLConverter converter = new HtmlToOpenXMLConverter();
+
+    @Test
+    void independentBlocksShareOnlyTheDestinationResources() throws Exception {
+        // Start without styles or numbering so the test also covers part creation.
+        var target = new WordprocessingMLPackage();
+        var main = new MainDocumentPart() {
+            boolean rendering;
+
+            @Override
+            public List<Object> getContent() {
+                assertFalse(rendering, "Built-in paragraph handlers must not use the main body as scratch space");
+                return super.getContent();
+            }
+        };
+        target.addTargetPart(main);
+        var original = main.addParagraphOfText("original");
+        var originalXml = XmlUtils.marshaltoString(original);
+
+        main.rendering = true;
+        var first = converter.renderBlocks(fragment("first"), target);
+        main.rendering = false;
+        assertEquals(List.of(original), main.getContent());
+        assertEquals(originalXml, XmlUtils.marshaltoString(original));
+        var second = converter.renderBlocks(fragment("second"), target);
+        assertNotEquals(assertFragment(first, "first", main), assertFragment(second, "second", main));
+        first.clear();
+        assertEquals(3, second.size());
+        assertEquals(List.of(original), main.getContent());
+        assertEquals(originalXml, XmlUtils.marshaltoString(original));
+        assertSame(original, RunUtils.getCurrentParagraph(target));
+
+        assertSame(target, converter.convert("-continued<p>next</p>", target));
+        assertEquals(2, main.getContent().size());
+        assertEquals("original-continued", TextUtils.getText(original));
+        assertEquals("next", TextUtils.getText(main.getContent().get(1)));
+    }
+
+    private static String fragment(String name) {
+        return name + "<h2>Heading</h2><ol><li><p><a href='https://example.org/" + name
+                + "'><b>link</b> " + name + "</a></p></li></ol>";
+    }
+
+    private static BigInteger assertFragment(List<Object> blocks, String name, MainDocumentPart main) {
+        assertEquals(3, blocks.size());
+        assertEquals(name, TextUtils.getText(blocks.get(0)));
+        var heading = assertInstanceOf(P.class, blocks.get(1));
+        assertEquals("Heading", TextUtils.getText(heading));
+        var styles = main.getStyleDefinitionsPart();
+        var headingId = heading.getPPr().getPStyle().getVal();
+        assertEquals("Heading2", headingId);
+        assertEquals("paragraph", styles.getStyleById(headingId).getType());
+
+        var item = assertInstanceOf(P.class, blocks.get(2));
+        var id = item.getPPr().getNumPr().getNumId().getVal();
+        var numbering = main.getNumberingDefinitionsPart().getJaxbElement();
+        var instance = numbering.getNum().stream().filter(num -> id.equals(num.getNumId())).findFirst().orElseThrow();
+        assertTrue(numbering.getAbstractNum().stream()
+                .anyMatch(def -> instance.getAbstractNumId().getVal().equals(def.getAbstractNumId())));
+
+        var link = assertInstanceOf(P.Hyperlink.class, XmlUtils.unwrap(item.getContent().get(0)));
+        assertEquals("link " + name, TextUtils.getText(link));
+        var relationship = main.getRelationshipsPart().getRelationshipByID(link.getId());
+        assertEquals("External", relationship.getTargetMode());
+        assertEquals("https://example.org/" + name, relationship.getTarget());
+        var properties = ((R) XmlUtils.unwrap(link.getContent().get(0))).getRPr();
+        assertTrue(properties.getB().isVal());
+        assertEquals("character", styles.getStyleById(properties.getRStyle().getVal()).getType());
+        return id;
+    }
+
+    @Test
+    void imageAndFinishedTableUseTheEnclosingOutputAcrossCellConversion() throws Exception {
+        var target = converter.convert("prefix");
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
+        String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "'>";
+        var blocks = converter.renderBlocks(image + "<table><tr><td>cell</td></tr></table>after", target);
+
+        assertEquals(3, blocks.size());
+        var run = (R) ((P) blocks.get(0)).getContent().get(0);
+        var drawing = (Drawing) run.getContent().get(0);
+        var inline = (Inline) drawing.getAnchorOrInline().get(0);
+        assertArrayEquals(bytes.toByteArray(), BinaryPartAbstractImage.getImage(target, inline.getGraphic()));
+        assertEquals("cell", TextUtils.getText(assertInstanceOf(Tbl.class, blocks.get(1))));
+        assertEquals("after", TextUtils.getText(blocks.get(2)));
+        assertEquals(1, target.getMainDocumentPart().getContent().size());
+        assertEquals("prefix", TextUtils.getText(RunUtils.getCurrentParagraph(target)));
+    }
+
+    @Test
+    void legacyWritesAndNestedCallsReturnToTheOuterParagraphAndRun() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var body = main.getJaxbElement().getBody();
+        var originalRun = RunUtils.getCurrentRun(target);
+        class Marker implements TagHandler {
+            final HtmlToOpenXMLConverter active = new HtmlToOpenXMLConverter(Map.of("marker", this));
+
+            public boolean isRepeatable() { return false; }
+
+            public void handleTag(Node node, WordprocessingMLPackage document) {
+                assertSame(target, document);
+                assertEquals("before", TextUtils.getText(main.getContent().get(0)));
+                var direct = main.addParagraphOfText("direct");
+                assertSame(direct, RunUtils.getCurrentParagraph(document));
+                active.convert("-nested", document);
+                var outerRun = RunUtils.getCurrentRun(document);
+                var nested = active.renderBlocks("<i>separate</i>", document);
+                assertEquals("separate", TextUtils.getText(nested.get(0)));
+                assertSame(outerRun, RunUtils.getCurrentRun(document));
+                assertSame(direct, main.getContent().get(1));
+            }
+        }
+        var blocks = new Marker().active.renderBlocks("before<marker></marker>after", target);
+
+        assertEquals(2, blocks.size());
+        assertEquals("before", TextUtils.getText(blocks.get(0)));
+        assertEquals("direct-nestedafter", TextUtils.getText(blocks.get(1)));
+        assertSame(body, main.getJaxbElement().getBody());
+        assertSame(originalRun, RunUtils.getCurrentRun(target));
+        assertEquals("prefix", TextUtils.getText(body));
+    }
+
+    @Test
+    void throwingRepeatableHandlerRestoresBothNestedAndTopLevelOutputs() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var original = main.getJaxbElement().getBody();
+        var metadata = new Object();
+        target.setUserData(RunUtils.class.getName(), metadata);
+        var failure = new IllegalStateException("handler failure");
+        TagHandler failing = new TagHandler() {
+            public boolean isRepeatable() { return true; }
+
+            public void handleTag(Node node, WordprocessingMLPackage document) {
+                var blocks = document.getMainDocumentPart().getContent();
+                assertSame(RunUtils.getCurrentParagraph(document), blocks.get(0));
+                blocks.clear();
+                document.getMainDocumentPart().addParagraphOfText("discard");
+                document.getMainDocumentPart().setJaxbElement(RunUtils.getObjectFactory().createDocument());
+                throw failure;
+            }
+        };
+        var custom = new HtmlToOpenXMLConverter(Map.of("fail", failing));
+        String html = "<b>partial<fail>bad</fail></b>";
+        TagHandler reentrant = new TagHandler() {
+            public boolean isRepeatable() { return true; }
+
+            public void handleTag(Node node, WordprocessingMLPackage document) {
+                var body = main.getJaxbElement().getBody();
+                var run = RunUtils.getCurrentRun(document);
+                assertSame(failure, assertThrows(IllegalStateException.class, () -> custom.renderBlocks(html, document)));
+                assertSame(body, main.getJaxbElement().getBody());
+                assertSame(run, RunUtils.getCurrentRun(document));
+                RunUtils.getCurrentRPr(document).setCaps(RunUtils.createBooleanDefaultTrue());
+            }
+        };
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> custom.renderBlocks(html, target)));
+        assertSame(original, main.getJaxbElement().getBody());
+        assertSame(metadata, target.getUserData(RunUtils.class.getName()));
+        assertSame(original.getContent().get(0), RunUtils.getCurrentParagraph(target));
+        var outer = new HtmlToOpenXMLConverter(Map.of("outer", reentrant));
+        var blocks = outer.renderBlocks("<outer>before</outer>after", target);
+        var paragraph = (P) blocks.get(0);
+        assertEquals("beforeafter", TextUtils.getText(paragraph));
+        assertTrue(((R) paragraph.getContent().get(0)).getRPr().getCaps().isVal());
+        assertNull(((R) paragraph.getContent().get(1)).getRPr());
+        assertSame(original, main.getJaxbElement().getBody());
+        custom.convert("-again", target);
+        assertEquals("prefix-again", TextUtils.getText(original));
+        assertSame(metadata, target.getUserData(RunUtils.class.getName()));
+    }
+
+    @Test
+    void sharedConverterKeepsOverlappingConversionsOnSeparatePackagesIndependent() throws Exception {
+        var barrier = new CyclicBarrier(2);
+        TagHandler synchronize = new TagHandler() {
+            public boolean isRepeatable() { return true; }
+
+            public void handleTag(Node node, WordprocessingMLPackage document) {
+                var run = RunUtils.getCurrentRun(document);
+                try {
+                    barrier.await(10, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+                assertSame(run, RunUtils.getCurrentRun(document));
+            }
+        };
+        var shared = new HtmlToOpenXMLConverter(Map.of("sync", synchronize));
+        var one = converter.convert("one");
+        var two = converter.convert("two");
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> shared.renderBlocks("<sync>" + fragment("first") + "</sync>", one));
+            var second = pool.submit(() -> shared.renderBlocks("<sync>" + fragment("second") + "</sync>", two));
+            assertFragment(first.get(20, TimeUnit.SECONDS), "first", one.getMainDocumentPart());
+            assertFragment(second.get(20, TimeUnit.SECONDS), "second", two.getMainDocumentPart());
+            assertEquals("one", TextUtils.getText(RunUtils.getCurrentParagraph(one)));
+            assertEquals("two", TextUtils.getText(RunUtils.getCurrentParagraph(two)));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+}

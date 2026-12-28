@@ -47,6 +47,7 @@ public class HtmlToOpenXMLConverter {
             FontHandler.class, SpanHandler.class, UnderlineHandler.class, SubHandler.class, SupHandler.class);
 
     private final Map<String, TagHandler> tagHandlerMap;
+    private final Set<String> customTags = new HashSet<>();
 
     /**
      * Initializes default tag handlers with lenient validation of alignment and merge values.
@@ -90,6 +91,7 @@ public class HtmlToOpenXMLConverter {
                 throw new IllegalArgumentException("Tag " + TableHandler.INHERITED_STYLE_TAG + " is reserved for inherited cell styles");
             }
             tagHandlerMap.putAll(customTagHandlerMap);
+            customTags.addAll(customTagHandlerMap.keySet());
         }
     }
 
@@ -114,23 +116,23 @@ public class HtmlToOpenXMLConverter {
      */
     public WordprocessingMLPackage convert(String html, WordprocessingMLPackage wordMLPackage) {
         Document document = Jsoup.parseBodyFragment(html);
-        traverseDocument(document, wordMLPackage);
+        try (var output = ConversionOutput.appendTo(wordMLPackage)) {
+            traverseDocument(document, output);
+        }
         return wordMLPackage;
     }
 
-    private static P lastParagraph(List<Object> content) {
-        if (content == null || content.isEmpty()) return null;
-        Object last = content.get(content.size() - 1);
-        return last instanceof P ? (P) last : null;
+    /** Renders separate blocks with resources owned by the supplied package. */
+    List<Object> renderBlocks(String html, WordprocessingMLPackage wordMLPackage) {
+        Document document = Jsoup.parseBodyFragment(html);
+        try (var output = ConversionOutput.isolated(wordMLPackage)) {
+            traverseDocument(document, output);
+            return output.blocks();
+        }
     }
 
-    /**
-     * Traverses the HTML document and processes each node with the appropriate tag handlers.
-     *
-     * @param document      the HTML document to be traversed
-     * @param wordMLPackage the WordprocessingMLPackage that will store the converted content
-     */
-    private void traverseDocument(Document document, WordprocessingMLPackage wordMLPackage) {
+    private void traverseDocument(Document document, ConversionOutput output) {
+        WordprocessingMLPackage wordMLPackage = output.wordPackage;
         List<Node> activeTags = new ArrayList<>();
         ListNumbering listNumbering = new ListNumbering();
         NodeTraversor.filter(new NodeFilter() {
@@ -168,11 +170,25 @@ public class HtmlToOpenXMLConverter {
                 }
             }
 
+            private void invoke(Node node, TagHandler handler) {
+                if (customTags.contains(node.nodeName())) {
+                    output.withHandlerBody(() -> handleTag(node, handler));
+                } else {
+                    handleTag(node, handler);
+                }
+            }
+
+            private void handleTag(Node node, TagHandler handler) {
+                if (handler instanceof TableHandler) {
+                    ((TableHandler) handler).handleTag(node, wordMLPackage, HtmlToOpenXMLConverter.this);
+                } else {
+                    handler.handleTag(node, wordMLPackage);
+                }
+            }
+
             private void handleImage(Node node, TagHandler handler) {
-                List<Object> content = wordMLPackage.getMainDocumentPart() == null ? null
-                        : wordMLPackage.getMainDocumentPart().getContent();
-                int previousDocumentSize = content == null ? 0 : content.size();
-                P previousParagraph = lastParagraph(content);
+                int previousBlockCount = output.blocks().size();
+                P previousParagraph = output.lastParagraph();
                 int previousParagraphSize = previousParagraph == null ? 0 : previousParagraph.getContent().size();
                 Node block = InlineCss.closestBlock(node);
                 boolean newBlock = lastInlineBlock != null && block != lastInlineBlock
@@ -182,9 +198,9 @@ public class HtmlToOpenXMLConverter {
                 }
                 // Keep validation/embedding exceptions unchanged. Only commit paragraph
                 // state and alignment if the handler actually produced image or alt content.
-                handler.handleTag(node, wordMLPackage);
-                content = wordMLPackage.getMainDocumentPart().getContent();
-                P paragraph = lastParagraph(content);
+                invoke(node, handler);
+                List<Object> content = output.blocks();
+                P paragraph = output.lastParagraph();
                 boolean added = paragraph != null && (paragraph == previousParagraph
                         ? paragraph.getContent().size() > previousParagraphSize : !paragraph.getContent().isEmpty());
                 if (added) {
@@ -192,7 +208,7 @@ public class HtmlToOpenXMLConverter {
                     InlineCss.alignImplicitParagraph(node, paragraph);
                     lastInlineBlock = block;
                     paragraphEnded = false;
-                } else if (content.size() > previousDocumentSize && paragraph != null && paragraph.getContent().isEmpty()) {
+                } else if (content.size() > previousBlockCount && paragraph != null && paragraph.getContent().isEmpty()) {
                     // Discard the speculative block boundary for a source without an alt fallback.
                     content.remove(content.size() - 1);
                 }
@@ -222,13 +238,12 @@ public class HtmlToOpenXMLConverter {
                     if (pendingListItem != null && node.parentNode() == pendingListItem
                             && (heading || ("p".equals(node.nodeName()) && tagHandler.getClass() == ParagraphHandler.class))
                             && pendingListParagraph.getContent().isEmpty()
-                            && lastParagraph(wordMLPackage.getMainDocumentPart().getContent()) == pendingListParagraph) {
-                        var content = wordMLPackage.getMainDocumentPart().getContent();
-                        tagHandler.handleTag(node, wordMLPackage);
-                        var paragraph = lastParagraph(content);
+                            && output.lastParagraph() == pendingListParagraph) {
+                        invoke(node, tagHandler);
+                        var paragraph = output.lastParagraph();
                         if (paragraph.getPPr() == null) paragraph.setPPr(RunUtils.getObjectFactory().createPPr());
                         paragraph.getPPr().setNumPr(pendingListParagraph.getPPr().getNumPr());
-                        content.remove(pendingListParagraph);
+                        output.blocks().remove(pendingListParagraph);
                         pendingListItem = null;
                         pendingListParagraph = null;
                         paragraphEnded = false;
@@ -243,7 +258,7 @@ public class HtmlToOpenXMLConverter {
                         return FilterResult.CONTINUE;
                     }
                     if (heading) {
-                        tagHandler.handleTag(node, wordMLPackage);
+                        invoke(node, tagHandler);
                         paragraphEnded = false;
                         lastInlineBlock = node;
                         return FilterResult.CONTINUE;
@@ -289,22 +304,22 @@ public class HtmlToOpenXMLConverter {
                                 if (BUILT_IN_FORMATTING.contains(handler.getClass())) {
                                     handler.handleTag(node, List.of(source), wordMLPackage);
                                 } else if (invokedCustomHandlers.add(handler)) {
-                                    handler.handleTag(node, contexts.get(handler), wordMLPackage);
+                                    output.withHandlerBody(() ->
+                                            handler.handleTag(node, contexts.get(handler), wordMLPackage));
                                 }
                             }
                             InlineCss.apply(source, wordMLPackage);
                         }
-                        tagHandler.handleTag(node, wordMLPackage);
+                        invoke(node, tagHandler);
                     } else if (tagHandler instanceof TableHandler) {
-                        ((TableHandler) tagHandler).handleTag(node, wordMLPackage, HtmlToOpenXMLConverter.this);
+                        invoke(node, tagHandler);
                         return FilterResult.SKIP_CHILDREN;
                     } else if (tagHandler.isRepeatable()) {
                         activeTags.add(node);
                     } else {
-                        var content = wordMLPackage.getMainDocumentPart().getContent();
-                        P previous = lastParagraph(content);
-                        tagHandler.handleTag(node, wordMLPackage);
-                        P paragraph = lastParagraph(content);
+                        P previous = output.lastParagraph();
+                        invoke(node, tagHandler);
+                        P paragraph = output.lastParagraph();
                         if (paragraph != null && paragraph != previous) {
                             indentListContinuation(node, paragraph);
                         }
@@ -323,11 +338,10 @@ public class HtmlToOpenXMLConverter {
                         ? Hyperlinks.enclosingAnchor(node) : null;
                 if (anchor == null || !hyperlinks.hasTarget(anchor)) return handleNode(node, false);
 
-                var content = wordMLPackage.getMainDocumentPart().getContent();
-                P previous = lastParagraph(content);
+                P previous = output.lastParagraph();
                 int size = previous == null ? 0 : previous.getContent().size();
                 FilterResult result = handleNode(node, handler.getClass() == BreakHandler.class);
-                P paragraph = lastParagraph(content);
+                P paragraph = output.lastParagraph();
                 if (paragraph != null) {
                     hyperlinks.wrapContent(anchor, paragraph, paragraph == previous ? size : 0, wordMLPackage);
                 }
