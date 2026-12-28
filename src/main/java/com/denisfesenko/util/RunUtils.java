@@ -19,7 +19,9 @@ import java.util.function.Function;
 
 /**
  * The RunUtils class provides utility methods for working with runs in WordprocessingMLPackage.
- * This class is not meant to be instantiated.
+ * The current output is the ordered block collection for the active conversion.
+ * Standalone calls and ordinary append conversions use the main document body.
+ * During isolated rendering, paragraphs and runs belong to the isolated collection.
  */
 public final class RunUtils {
 
@@ -113,10 +115,11 @@ public final class RunUtils {
         return type == null ? "paragraph" : type;
     }
 
-    // ConversionOutput binds a detached body only while rendering isolated blocks.
-    // Standalone handlers and ordinary appends continue to use the main document.
+    // ConversionOutput supplies this package-local destination while built-in handlers run.
+    private static final String OUTPUT_KEY = RunUtils.class.getName() + ".output";
+
     private static List<Object> blocks(WordprocessingMLPackage wordPackage) {
-        Object output = wordPackage.getUserData(RunUtils.class.getName());
+        Object output = wordPackage.getUserData(OUTPUT_KEY);
         return output instanceof ContentAccessor ? ((ContentAccessor) output).getContent()
                 : wordPackage.getMainDocumentPart().getContent();
     }

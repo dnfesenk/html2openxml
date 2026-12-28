@@ -122,12 +122,22 @@ public class HtmlToOpenXMLConverter {
         return wordMLPackage;
     }
 
-    /** Renders separate blocks with resources owned by the supplied package. */
+    /**
+     * Renders independent blocks for future table cell conversion (#29). Styles, numbering,
+     * images and relationships belong to the supplied package. On failure these resources
+     * can remain, and embedded images still count towards the document image limit.
+     * Discard the package if rollback is required.
+     *
+     * <p>Custom handlers and table conversion temporarily use the main part for block writes.
+     * This resets its XPath binder. A replacement body supplies the new blocks on success.
+     * Section and page layout edits are unsupported. Avoid iterating the main content or
+     * using the same package concurrently during rendering.
+     */
     List<Object> renderBlocks(String html, WordprocessingMLPackage wordMLPackage) {
         Document document = Jsoup.parseBodyFragment(html);
         try (var output = ConversionOutput.isolated(wordMLPackage)) {
             traverseDocument(document, output);
-            return output.blocks();
+            return output.getContent();
         }
     }
 
@@ -171,7 +181,8 @@ public class HtmlToOpenXMLConverter {
             }
 
             private void invoke(Node node, TagHandler handler) {
-                if (customTags.contains(node.nodeName())) {
+                // TableHandler still assembles cells through the main part until #29.
+                if (handler instanceof TableHandler || customTags.contains(node.nodeName())) {
                     output.withHandlerBody(() -> handleTag(node, handler));
                 } else {
                     handleTag(node, handler);
@@ -187,7 +198,7 @@ public class HtmlToOpenXMLConverter {
             }
 
             private void handleImage(Node node, TagHandler handler) {
-                int previousBlockCount = output.blocks().size();
+                int previousBlockCount = output.getContent().size();
                 P previousParagraph = output.lastParagraph();
                 int previousParagraphSize = previousParagraph == null ? 0 : previousParagraph.getContent().size();
                 Node block = InlineCss.closestBlock(node);
@@ -199,7 +210,7 @@ public class HtmlToOpenXMLConverter {
                 // Keep validation/embedding exceptions unchanged. Only commit paragraph
                 // state and alignment if the handler actually produced image or alt content.
                 invoke(node, handler);
-                List<Object> content = output.blocks();
+                List<Object> content = output.getContent();
                 P paragraph = output.lastParagraph();
                 boolean added = paragraph != null && (paragraph == previousParagraph
                         ? paragraph.getContent().size() > previousParagraphSize : !paragraph.getContent().isEmpty());
@@ -243,7 +254,7 @@ public class HtmlToOpenXMLConverter {
                         var paragraph = output.lastParagraph();
                         if (paragraph.getPPr() == null) paragraph.setPPr(RunUtils.getObjectFactory().createPPr());
                         paragraph.getPPr().setNumPr(pendingListParagraph.getPPr().getNumPr());
-                        output.blocks().remove(pendingListParagraph);
+                        output.getContent().remove(pendingListParagraph);
                         pendingListItem = null;
                         pendingListParagraph = null;
                         paragraphEnded = false;

@@ -8,7 +8,6 @@ import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.model.table.TblFactory;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
-import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.Tbl;
 import org.docx4j.wml.TblWidth;
 import org.docx4j.wml.Tc;
@@ -129,11 +128,7 @@ public class TableHandler implements TagHandler {
             if ("none".equalsIgnoreCase(ConverterUtils.getStyleProperty(docTable.attr(Constants.STYLE), "border"))) {
                 ConverterUtils.setBorderlessStyle(table);
             }
-            // Cell conversion uses the main body temporarily. Emit the finished table to the enclosing output.
-            Object output = wordMLPackage.getUserData(RunUtils.class.getName());
-            List<Object> blocks = output instanceof ContentAccessor ? ((ContentAccessor) output).getContent()
-                    : wordMLPackage.getMainDocumentPart().getContent();
-            blocks.add(table);
+            wordMLPackage.getMainDocumentPart().getContent().add(table);
         }
     }
 

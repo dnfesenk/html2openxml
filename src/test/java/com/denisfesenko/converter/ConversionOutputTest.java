@@ -159,7 +159,7 @@ class ConversionOutputTest {
         var main = target.getMainDocumentPart();
         var original = main.getJaxbElement().getBody();
         var metadata = new Object();
-        target.setUserData(RunUtils.class.getName(), metadata);
+        target.setUserData(RunUtils.class.getName() + ".output", metadata);
         var failure = new IllegalStateException("handler failure");
         TagHandler failing = new TagHandler() {
             public boolean isRepeatable() { return true; }
@@ -190,7 +190,7 @@ class ConversionOutputTest {
 
         assertSame(failure, assertThrows(IllegalStateException.class, () -> custom.renderBlocks(html, target)));
         assertSame(original, main.getJaxbElement().getBody());
-        assertSame(metadata, target.getUserData(RunUtils.class.getName()));
+        assertSame(metadata, target.getUserData(RunUtils.class.getName() + ".output"));
         assertSame(original.getContent().get(0), RunUtils.getCurrentParagraph(target));
         var outer = new HtmlToOpenXMLConverter(Map.of("outer", reentrant));
         var blocks = outer.renderBlocks("<outer>before</outer>after", target);
@@ -201,7 +201,7 @@ class ConversionOutputTest {
         assertSame(original, main.getJaxbElement().getBody());
         custom.convert("-again", target);
         assertEquals("prefix-again", TextUtils.getText(original));
-        assertSame(metadata, target.getUserData(RunUtils.class.getName()));
+        assertSame(metadata, target.getUserData(RunUtils.class.getName() + ".output"));
     }
 
     @Test

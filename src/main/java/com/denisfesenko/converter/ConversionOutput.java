@@ -1,18 +1,20 @@
 package com.denisfesenko.converter;
 
+import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.wml.Body;
+import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
 
 import java.util.List;
 
 /** One traversal's block destination. Parts and relationships always belong to the supplied package. */
-final class ConversionOutput implements AutoCloseable {
-    // RunUtils and TableHandler receive only the package through the existing handler API.
-    // docx4j user data is local to that package and is never serialized.
-    private static final String KEY = RunUtils.class.getName();
+final class ConversionOutput implements ContentAccessor, AutoCloseable {
+    // Only RunUtils needs this bridge across the existing handler API. It is suspended
+    // during direct package writes, so a custom handler cannot redirect subsequent output.
+    private static final String KEY = RunUtils.class.getName() + ".output";
 
     final WordprocessingMLPackage wordPackage;
     private final Body detached;
@@ -30,16 +32,16 @@ final class ConversionOutput implements AutoCloseable {
         this.wordPackage = wordPackage;
         this.detached = detached;
         previous = wordPackage.getUserData(KEY);
-        // An append (including a table cell) must suspend any enclosing isolated target.
-        if (previous != detached) wordPackage.setUserData(KEY, detached);
+        if (detached != null || previous != null) wordPackage.setUserData(KEY, this);
     }
 
     @Override
     public void close() {
-        if (previous != detached) wordPackage.setUserData(KEY, previous);
+        if (detached != null || previous != null) wordPackage.setUserData(KEY, previous);
     }
 
-    List<Object> blocks() {
+    @Override
+    public List<Object> getContent() {
         if (detached != null) return detached.getContent();
         var main = wordPackage.getMainDocumentPart();
         // An image handler can report a document error before a main part exists.
@@ -47,33 +49,46 @@ final class ConversionOutput implements AutoCloseable {
     }
 
     P lastParagraph() {
-        List<Object> blocks = blocks();
+        List<Object> blocks = getContent();
         if (blocks.isEmpty()) return null;
         Object last = blocks.get(blocks.size() - 1);
         return last instanceof P ? (P) last : null;
     }
 
-    /** Give direct package writes and RunUtils calls the same view for the duration of a custom handler. */
+    /** Give direct package writes and RunUtils calls the same view, even if a handler replaces the JAXB tree. */
     void withHandlerBody(Runnable handler) {
-        if (detached == null) {
+        var main = wordPackage.getMainDocumentPart();
+        if (detached == null || main == null) {
             handler.run();
             return;
         }
-        var main = wordPackage.getMainDocumentPart();
+
         main.getContent(); // Materialize the document and body for a lazily loaded part.
-        var document = main.getJaxbElement();
-        Body original = document.getBody();
-        // Reentrant image and table handlers need page dimensions. Do not share mutable section properties.
-        if (detached.getSectPr() == null && original.getSectPr() != null) {
-            detached.setSectPr(XmlUtils.deepCopy(original.getSectPr()));
+        // docx4j caches sections on first access. Bind the model to the original page dimensions.
+        wordPackage.getDocumentModel();
+        var original = main.getJaxbElement();
+        var section = original.getBody().getSectPr();
+        if (section != null && detached.getSectPr() == null) {
+            detached.setSectPr(XmlUtils.deepCopy(section));
         }
-        document.setBody(detached);
+
+        var temporary = RunUtils.getObjectFactory().createDocument();
+        temporary.setBody(detached);
+        wordPackage.setUserData(KEY, null);
         try {
+            // Setting the root also invalidates the XPath binder for the previous document.
+            main.setJaxbElement(temporary);
             handler.run();
+            // XPath itself can rebuild the tree. Keep the final blocks in the stable output list.
+            var content = main.getContent();
+            if (content != detached.getContent()) {
+                ConverterUtils.replaceListContent(detached.getContent(), content);
+            }
         } finally {
-            document.setBody(original);
+            wordPackage.setUserData(KEY, this);
+            main.setJaxbElement(original);
+            // Returned blocks must not keep a temporary document alive through their parent chain.
             detached.setParent(null);
-            if (main.getJaxbElement() != document) main.setJaxbElement(document);
         }
     }
 }
