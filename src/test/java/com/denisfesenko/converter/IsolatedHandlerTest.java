@@ -1,0 +1,656 @@
+package com.denisfesenko.converter;
+
+import com.denisfesenko.core.TagHandler;
+import com.denisfesenko.handler.ImageHandler;
+import com.denisfesenko.handler.PlainTextHandler;
+import com.denisfesenko.handler.TableHandler;
+import com.denisfesenko.util.RunUtils;
+import org.docx4j.TextUtils;
+import org.docx4j.XmlUtils;
+import org.docx4j.dml.wordprocessingDrawing.Inline;
+import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
+import org.docx4j.openpackaging.parts.relationships.Namespaces;
+import org.docx4j.wml.Body;
+import org.docx4j.wml.Drawing;
+import org.docx4j.wml.JcEnumeration;
+import org.docx4j.wml.P;
+import org.docx4j.wml.R;
+import org.docx4j.wml.SectPr;
+import org.docx4j.wml.Tbl;
+import org.jsoup.nodes.Node;
+import org.junit.jupiter.api.Test;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class IsolatedHandlerTest {
+    private final HtmlToOpenXMLConverter converter = new HtmlToOpenXMLConverter();
+
+    private static TagHandler handler(Consumer<WordprocessingMLPackage> action) {
+        return new TagHandler() {
+            public boolean isRepeatable() { return false; }
+            public void handleTag(Node node, WordprocessingMLPackage target) { action.accept(target); }
+        };
+    }
+
+    private static HtmlToOpenXMLConverter withMarker(Consumer<WordprocessingMLPackage> action) {
+        return new HtmlToOpenXMLConverter(Map.of("marker", handler(action)));
+    }
+
+    @Test
+    void ignoredImageRemovesOnlyTheSpeculativeFragmentParagraph() throws Exception {
+        var target = converter.convert("<p>one</p><p>two</p><p></p>");
+        var original = List.copyOf(target.getMainDocumentPart().getContent());
+        var blocks = converter.renderBlocks("<p>a</p><img src='unsupported'>", target);
+        assertEquals(1, blocks.size());
+        assertEquals("a", TextUtils.getText(blocks.get(0)));
+        assertEquals(original, target.getMainDocumentPart().getContent());
+    }
+
+    @Test
+    void directWritesFromImageTableAndTextOverridesStayInOrder() throws Exception {
+        var target = converter.convert("prefix");
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "img", new ImageHandler() {
+                    @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                        pkg.getMainDocumentPart().addParagraphOfText("image");
+                    }
+                },
+                "table", new TableHandler() {
+                    @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                        pkg.getMainDocumentPart().addParagraphOfText("table");
+                    }
+                },
+                "#text", new PlainTextHandler() {
+                    @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                        pkg.getMainDocumentPart().addParagraphOfText("text");
+                    }
+                }));
+        var blocks = custom.renderBlocks("<img><table></table>value", target);
+        assertEquals(3, blocks.size());
+        assertEquals("image", TextUtils.getText(blocks.get(0)));
+        assertEquals("table", TextUtils.getText(blocks.get(1)));
+        assertEquals("text", TextUtils.getText(blocks.get(2)));
+        assertEquals("prefix", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    private static void width(SectPr section, long twips) {
+        section.getPgMar().setLeft(BigInteger.ZERO);
+        section.getPgMar().setRight(BigInteger.ZERO);
+        section.getPgSz().setW(BigInteger.valueOf(twips));
+    }
+
+    private WordprocessingMLPackage twoSections() throws Exception {
+        var target = converter.convert("prefix");
+        var last = target.getMainDocumentPart().getJaxbElement().getBody().getSectPr();
+        var first = XmlUtils.deepCopy(last);
+        width(first, 4000);
+        width(last, 14000);
+        var properties = RunUtils.getObjectFactory().createPPr();
+        properties.setSectPr(first);
+        RunUtils.getCurrentParagraph(target).setPPr(properties);
+        return target;
+    }
+
+    private static long imageWidth(Object block) {
+        var run = (R) ((P) block).getContent().get(0);
+        var drawing = (Drawing) run.getContent().get(0);
+        return ((Inline) drawing.getAnchorOrInline().get(0)).getExtent().getCx();
+    }
+
+    @Test
+    void configuredImageUsesFirstSectionAndLeavesLiveDimensionsForLaterAppends() throws Exception {
+        var target = twoSections();
+        var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
+        var image = "<img width='5000' src='data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "'>";
+        var custom = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler()));
+        var blocks = custom.renderBlocks(image, target);
+        assertEquals(4000 * 635L, imageWidth(blocks.get(0)));
+        assertEquals(2, target.getDocumentModel().getSections().size());
+        width(first, 6000);
+        converter.convert("<p>" + image + "</p>", target);
+        assertEquals(6000 * 635L, imageWidth(RunUtils.getCurrentParagraph(target)));
+    }
+
+    @Test
+    void configuredTableUsesOriginalFirstSection() throws Exception {
+        var target = twoSections();
+        var custom = new HtmlToOpenXMLConverter(Map.of("table", new TableHandler()));
+        var iterator = target.getMainDocumentPart().getContent().iterator();
+        var blocks = custom.renderBlocks("<table><tr><td>cell</td></tr></table>", target);
+        assertEquals("prefix", TextUtils.getText(iterator.next()));
+        var table = assertInstanceOf(Tbl.class, blocks.get(0));
+        assertEquals(BigInteger.valueOf(4000), table.getTblGrid().getGridCol().get(0).getW());
+    }
+
+    @Test
+    void refreshingLayoutDuringAHandlerDoesNotChangeSubsequentConversions() throws Exception {
+        for (boolean fail : List.of(false, true)) {
+            var target = twoSections();
+            var failure = new IllegalArgumentException("handler failed");
+            var custom = withMarker(pkg -> {
+                pkg.getDocumentModel().refresh();
+                assertEquals(4000, pkg.getDocumentModel().getSections().get(0).getPageDimensions().getWritableWidthTwips());
+                if (fail) throw failure;
+            });
+            if (fail) {
+                assertSame(failure, assertThrows(IllegalArgumentException.class,
+                        () -> custom.renderBlocks("<marker></marker>", target)));
+            } else {
+                custom.renderBlocks("<marker></marker>", target);
+            }
+            width(RunUtils.getCurrentParagraph(target).getPPr().getSectPr(), 6000);
+            converter.convert("<table><tr><td>cell</td></tr></table>", target);
+            var table = (Tbl) target.getMainDocumentPart().getContent().get(1);
+            assertEquals(BigInteger.valueOf(6000), table.getTblGrid().getGridCol().get(0).getW());
+        }
+    }
+
+    @Test
+    void replacingTheMainPartIsRejectedAndRestoresTheOriginalShortcut() throws Exception {
+        var target = converter.convert("prefix");
+        var original = target.getMainDocumentPart();
+        var replacement = new MainDocumentPart();
+        var custom = withMarker(pkg -> pkg.setPartShortcut(replacement, Namespaces.DOCUMENT));
+        assertThrows(IllegalStateException.class, () -> custom.renderBlocks("<marker></marker>", target));
+        assertSame(original, target.getMainDocumentPart());
+        assertEquals("prefix", TextUtils.getText(original.getJaxbElement()));
+    }
+
+    private List<Object> render(HtmlToOpenXMLConverter custom, String html, boolean isolated) throws Exception {
+        if (!isolated) return custom.convert(html).getMainDocumentPart().getContent();
+        var target = converter.convert("prefix");
+        var original = target.getMainDocumentPart().getJaxbElement();
+        var xml = XmlUtils.marshaltoString(original);
+        var blocks = custom.renderBlocks(html, target);
+        assertSame(original, target.getMainDocumentPart().getJaxbElement());
+        assertEquals(xml, XmlUtils.marshaltoString(original));
+        return blocks;
+    }
+
+    private static void queryParagraphs(WordprocessingMLPackage pkg) {
+        assertDoesNotThrow(() -> pkg.getMainDocumentPart().getJAXBNodesViaXPath("//w:p", false));
+    }
+
+    @Test
+    void replacingTheLastParagraphLinksEveryNewRun() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler() {
+            @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                var blocks = pkg.getMainDocumentPart().getContent();
+                blocks.remove(blocks.size() - 1);
+                super.handleTag(node, pkg);
+                if (node.hasAttr("twice")) super.handleTag(node, pkg);
+            }
+        }));
+        for (boolean isolated : List.of(false, true)) {
+            for (boolean twice : List.of(false, true)) {
+                String html = "<p>&nbsp;<a href='https://example.org'><img alt='image'"
+                        + (twice ? " twice" : "") + "></a></p>";
+                var paragraph = (P) render(custom, html, isolated).get(0);
+                assertEquals(1, paragraph.getContent().size());
+                var link = assertInstanceOf(P.Hyperlink.class, XmlUtils.unwrap(paragraph.getContent().get(0)));
+                assertEquals(twice ? "imageimage" : "image", TextUtils.getText(link));
+            }
+        }
+    }
+
+    @Test
+    void replacementImageParagraphGetsAlignmentAndListIndent() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler() {
+            @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                var main = pkg.getMainDocumentPart();
+                main.getContent().remove(main.getContent().size() - 1);
+                main.addParagraphOfText("image");
+            }
+        }));
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<div style='text-align:center'>old<img></div>"
+                    + "<ul><li>x<p>&nbsp;<img></p></li></ul>", isolated);
+            assertEquals(3, blocks.size());
+            assertEquals(JcEnumeration.CENTER, ((P) blocks.get(0)).getPPr().getJc().getVal());
+            assertEquals(BigInteger.valueOf(720), ((P) blocks.get(2)).getPPr().getInd().getLeft());
+        }
+    }
+
+    @Test
+    void ignoredImageAfterXPathDoesNotAlignAnExistingRule() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler() {
+            @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                queryParagraphs(pkg);
+                super.handleTag(node, pkg);
+            }
+        }));
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<hr><div style='text-align:center'><img src='unsupported'></div>", isolated);
+            assertEquals(1, blocks.size());
+            assertNull(((P) blocks.get(0)).getPPr());
+
+            var afterParagraph = render(custom, "<p>a</p><img src='unsupported'>", isolated);
+            assertEquals(1, afterParagraph.size());
+            assertEquals("a", TextUtils.getText(afterParagraph.get(0)));
+        }
+    }
+
+    @Test
+    void customBlockAfterXPathInAListItemKeepsContinuationIndentation() throws Exception {
+        var custom = withMarker(pkg -> {
+            queryParagraphs(pkg);
+            pkg.getMainDocumentPart().addParagraphOfText("continuation");
+        });
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ol><li>item<marker></marker></li></ol>", isolated);
+            assertEquals(2, blocks.size());
+            assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            var continuation = (P) blocks.get(1);
+            assertEquals("continuation", TextUtils.getText(continuation));
+            assertNull(continuation.getPPr().getNumPr());
+            assertEquals(BigInteger.valueOf(720), continuation.getPPr().getInd().getLeft());
+        }
+    }
+
+    @Test
+    void xpathBeforeListParagraphsAndHeadingsKeepsMarkersWithTheirText() throws Exception {
+        var custom = withMarker(IsolatedHandlerTest::queryParagraphs);
+        for (boolean isolated : List.of(false, true)) {
+            for (String tag : List.of("p", "h2")) {
+                var item = "<li><marker></marker><" + tag + ">item</" + tag + "></li>";
+                var blocks = render(custom, "<ol>" + item.repeat(2) + "</ol>", isolated);
+                assertEquals(2, blocks.size());
+                for (Object block : blocks) {
+                    var paragraph = (P) block;
+                    assertEquals("item", TextUtils.getText(paragraph));
+                    assertNotNull(paragraph.getPPr().getNumPr());
+                    if ("h2".equals(tag)) assertEquals("Heading2", paragraph.getPPr().getPStyle().getVal());
+                }
+            }
+        }
+    }
+
+    @Test
+    void headingAfterATableAndXPathDoesNotTakeTheListMarker() throws Exception {
+        var custom = withMarker(IsolatedHandlerTest::queryParagraphs);
+        String html = "<ol><li><table><tr><td>cell</td></tr></table>"
+                + "<marker></marker>\n  <h2>Heading</h2></li></ol>";
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, html, isolated);
+            assertEquals(3, blocks.size());
+            assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            assertInstanceOf(Tbl.class, XmlUtils.unwrap(blocks.get(1)));
+            assertEquals("Heading", TextUtils.getText(blocks.get(2)));
+            assertNull(((P) blocks.get(2)).getPPr().getNumPr());
+        }
+    }
+
+    @Test
+    void insertingAnEarlierBlockKeepsTheNumberOnTheItemText() throws Exception {
+        var custom = withMarker(pkg -> {
+            var main = pkg.getMainDocumentPart();
+            var top = main.addParagraphOfText("TOP");
+            main.getContent().remove(top);
+            main.getContent().add(0, top);
+        });
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ol><li><marker></marker><p>text</p></li></ol>", isolated);
+            assertEquals(2, blocks.size());
+            assertEquals("TOP", TextUtils.getText(blocks.get(0)));
+            assertEquals("text", TextUtils.getText(blocks.get(1)));
+            assertNotNull(((P) blocks.get(1)).getPPr().getNumPr());
+        }
+    }
+
+    @Test
+    void removingAnEarlierBlockKeepsTheNumberWithOrWithoutASeparateXPathQuery() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "remove", handler(pkg -> pkg.getMainDocumentPart().getContent().remove(0)),
+                "query", handler(IsolatedHandlerTest::queryParagraphs)));
+        String query = "<query></query>";
+        String remove = "<remove></remove>";
+        for (boolean isolated : List.of(false, true)) {
+            for (String tags : List.of(remove, query + remove, remove + query)) {
+                var blocks = render(custom, "<p>before</p><ol><li>" + tags + "\n<p>text</p></li></ol>", isolated);
+                assertEquals(1, blocks.size(), tags);
+                assertEquals("text", TextUtils.getText(blocks.get(0)));
+                assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            }
+        }
+    }
+
+    @Test
+    void removingNumberingDoesNotLeaveAnEmptyParagraph() throws Exception {
+        for (boolean clearProperties : List.of(false, true)) {
+            var custom = withMarker(pkg -> {
+                var paragraph = RunUtils.getCurrentParagraph(pkg);
+                if (clearProperties) paragraph.setPPr(null);
+                else paragraph.getPPr().setNumPr(null);
+            });
+            for (boolean isolated : List.of(false, true)) {
+                var blocks = render(custom, "<ul><li><marker></marker>\n<p>text</p></li></ul>", isolated);
+                assertEquals(1, blocks.size());
+                var paragraph = (P) blocks.get(0);
+                assertEquals("text", TextUtils.getText(paragraph));
+                if (paragraph.getPPr() != null) assertNull(paragraph.getPPr().getNumPr());
+            }
+        }
+    }
+
+    @Test
+    void removingTheItemParagraphDoesNotTurnWhitespaceIntoABlock() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "marker", handler(pkg -> pkg.getMainDocumentPart().getContent().clear()),
+                "query", handler(IsolatedHandlerTest::queryParagraphs)));
+        for (boolean isolated : List.of(false, true)) {
+            for (String next : List.of(" ", "<query></query>")) {
+                var blocks = render(custom, "<ul><li><marker></marker>" + next + "<p>two</p></li></ul>", isolated);
+                assertEquals(1, blocks.size());
+                assertEquals("two", TextUtils.getText(blocks.get(0)));
+            }
+        }
+    }
+
+    @Test
+    void replacementListParagraphGetsContinuationIndentation() throws Exception {
+        var custom = withMarker(pkg -> {
+            var main = pkg.getMainDocumentPart();
+            main.getContent().clear();
+            main.addParagraphOfText("replacement");
+        });
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ul><li>item<marker></marker></li></ul>", isolated);
+            assertEquals(1, blocks.size());
+            var paragraph = (P) blocks.get(0);
+            assertEquals("replacement", TextUtils.getText(paragraph));
+            assertNull(paragraph.getPPr().getNumPr());
+            assertEquals(BigInteger.valueOf(720), paragraph.getPPr().getInd().getLeft());
+        }
+    }
+
+    @Test
+    void whitespaceAfterATableIsIgnoredEvenAfterACustomParagraph() throws Exception {
+        var custom = withMarker(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one"));
+        String html = "<ul><li><marker></marker><table><tr><td>cell</td></tr></table>\n</li></ul>";
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, html, isolated);
+            assertEquals(3, blocks.size());
+            assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            assertEquals("one", TextUtils.getText(blocks.get(1)));
+            assertInstanceOf(Tbl.class, blocks.get(2));
+        }
+    }
+
+    @Test
+    void emptyCustomParagraphDoesNotAcquireALeadingSpace() throws Exception {
+        var custom = withMarker(pkg -> RunUtils.createParagraph(pkg, null));
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ul><li><marker></marker> <b>two</b></li></ul>", isolated);
+            assertEquals(2, blocks.size());
+            assertEquals("two", TextUtils.getText(blocks.get(1)));
+        }
+    }
+
+    @Test
+    void whitespaceDoesNotAlignACustomParagraphUntilInlineContentArrives() throws Exception {
+        var custom = withMarker(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one"));
+        String start = "<div style='text-align:center'><ul><li><marker></marker>";
+        String end = "</li></ul></div>";
+        for (boolean isolated : List.of(false, true)) {
+            for (String suffix : List.of("", "\n", "\n<!-- end -->", "\n<p>next</p>")) {
+                var blocks = render(custom, start + suffix + end, isolated);
+                var first = (P) blocks.get(1);
+                assertNull(first.getPPr().getJc());
+                assertEquals("one", TextUtils.getText(first));
+            }
+            var blocks = render(custom, start + " <b>two</b>" + end, isolated);
+            var paragraph = (P) blocks.get(1);
+            assertEquals("one two", TextUtils.getText(paragraph));
+            assertEquals(JcEnumeration.CENTER, paragraph.getPPr().getJc().getVal());
+        }
+    }
+
+    @Test
+    void separatorDoesNotRestorePropertiesRemovedByAHandler() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "marker", handler(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one")),
+                "reset", handler(pkg -> RunUtils.getCurrentParagraph(pkg).setPPr(null)),
+                "check", handler(pkg -> assertNull(RunUtils.getCurrentParagraph(pkg).getPPr()))));
+        String start = "<ul style='text-align:center'><li><marker></marker><reset></reset> ";
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, start + "</li></ul>", isolated);
+            assertEquals(2, blocks.size());
+            assertNull(((P) blocks.get(1)).getPPr());
+
+            var continued = render(custom, start + "<span><check></check>two</span></li></ul>", isolated);
+            assertEquals("one two", TextUtils.getText(continued.get(1)));
+        }
+    }
+
+    @Test
+    void trailingWhitespaceDoesNotInvokeRepeatableHandlersOrCreateALink() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "marker", handler(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one")),
+                "watch", new TagHandler() {
+                    public boolean isRepeatable() { return true; }
+                    public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                        fail("Unexpected handler call for list indentation");
+                    }
+                }));
+        String html = "<watch><a href='https://example.org'><ul><li><marker></marker>\n</li></ul></a></watch>";
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, html, isolated);
+            var paragraph = (P) blocks.get(1);
+            assertEquals("one", TextUtils.getText(paragraph));
+            assertEquals(1, paragraph.getContent().size());
+            assertInstanceOf(R.class, paragraph.getContent().get(0));
+        }
+    }
+
+    @Test
+    void removingTheMarkerSurvivesXPathInTheSameOrAnotherHandler() throws Exception {
+        Consumer<WordprocessingMLPackage> remove = pkg -> RunUtils.getCurrentParagraph(pkg).getPPr().setNumPr(null);
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "query", handler(IsolatedHandlerTest::queryParagraphs),
+                "remove", handler(remove),
+                "both", handler(pkg -> {
+                    queryParagraphs(pkg);
+                    remove.accept(pkg);
+                })));
+        for (boolean isolated : List.of(false, true)) {
+            for (String tags : List.of("<both></both>", "<remove></remove><query></query>",
+                    "<query></query><remove></remove>")) {
+                var blocks = render(custom, "<ul><li>" + tags + "\n<p>text</p></li></ul>", isolated);
+                assertEquals(1, blocks.size(), tags);
+                var paragraph = (P) blocks.get(0);
+                assertEquals("text", TextUtils.getText(paragraph));
+                if (paragraph.getPPr() != null) assertNull(paragraph.getPPr().getNumPr());
+            }
+        }
+    }
+
+    @Test
+    void separatorFollowsTheLastOfTwoCustomParagraphs() throws Exception {
+        var custom = withMarker(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one"));
+        String html = "<ul><li><marker></marker><marker></marker> <b>two</b></li></ul>";
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, html, isolated);
+            assertEquals(3, blocks.size());
+            assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            assertEquals("", TextUtils.getText(blocks.get(0)));
+            assertEquals("one", TextUtils.getText(blocks.get(1)));
+            assertEquals("one two", TextUtils.getText(blocks.get(2)));
+        }
+    }
+
+    @Test
+    void whitespaceAfterACustomListParagraphSeparatesInlineText() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "query", handler(IsolatedHandlerTest::queryParagraphs),
+                "marker", handler(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one")),
+                "img", new ImageHandler() {
+                    @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                        pkg.getMainDocumentPart().addParagraphOfText("one");
+                    }
+                },
+                "table", new TableHandler() {
+                    @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                        pkg.getMainDocumentPart().addParagraphOfText("one");
+                    }
+                }));
+        for (boolean isolated : List.of(false, true)) {
+            for (var tag : List.of("<marker></marker>", "<marker></marker><query></query>",
+                    "<marker></marker> <!-- separator -->", "<span><marker></marker></span>",
+                    "<a href='https://example.org'><marker></marker></a>", "<img>", "<table></table>")) {
+                var blocks = render(custom, "<ul><li>" + tag + " <b>two</b></li></ul>", isolated);
+                assertEquals(2, blocks.size(), tag);
+                assertEquals("one two", TextUtils.getText(blocks.get(1)), tag);
+            }
+        }
+    }
+
+    @Test
+    void whitespaceAfterAnXPathHandlerUsesTheLiveListParagraph() throws Exception {
+        var custom = withMarker(pkg -> {
+            queryParagraphs(pkg);
+            var text = RunUtils.getObjectFactory().createText();
+            text.setValue("M");
+            RunUtils.getCurrentRun(pkg).getContent().add(text);
+        });
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ul><li><marker></marker> <b>two</b></li></ul>", isolated);
+            assertEquals(1, blocks.size());
+            assertEquals("M two", TextUtils.getText(blocks.get(0)));
+        }
+    }
+
+    @Test
+    void sectionChangesAndOutputParentDoNotEscapeTheHandler() throws Exception {
+        var target = converter.convert("original");
+        var original = target.getMainDocumentPart().getJaxbElement().getBody();
+        var width = original.getSectPr().getPgSz().getW();
+        var custom = withMarker(pkg -> {
+            var body = pkg.getMainDocumentPart().getJaxbElement().getBody();
+            assertEquals(width, body.getSectPr().getPgSz().getW());
+            body.getSectPr().getPgSz().setW(BigInteger.ONE);
+            pkg.getMainDocumentPart().addParagraphOfText("marker");
+        });
+        var blocks = custom.renderBlocks("<marker></marker><marker></marker>", target);
+        assertEquals(2, blocks.size());
+        assertEquals(width, original.getSectPr().getPgSz().getW());
+        var detached = assertInstanceOf(Body.class, ((P) blocks.get(0)).getParent());
+        assertNull(detached.getParent());
+        assertSame(original, target.getMainDocumentPart().getJaxbElement().getBody());
+    }
+
+    @Test
+    void handlerCanReplaceTheBodyOrDocumentAndContinueWriting() throws Exception {
+        for (boolean replaceRoot : List.of(false, true)) {
+            var target = converter.convert("original");
+            var original = target.getMainDocumentPart().getJaxbElement();
+            var custom = withMarker(pkg -> {
+                var main = pkg.getMainDocumentPart();
+                if (replaceRoot) main.setJaxbElement(RunUtils.getObjectFactory().createDocument());
+                main.getJaxbElement().setBody(RunUtils.getObjectFactory().createBody());
+                var replacement = main.addParagraphOfText("replacement");
+                assertSame(replacement, RunUtils.getCurrentParagraph(pkg));
+            });
+            var blocks = custom.renderBlocks("before<marker></marker>after", target);
+            assertEquals(1, blocks.size());
+            assertEquals("replacementafter", TextUtils.getText(blocks.get(0)));
+            assertSame(original, target.getMainDocumentPart().getJaxbElement());
+            assertEquals("original", TextUtils.getText(original));
+        }
+    }
+
+    @Test
+    void xpathSeesOnlyIsolatedBlocksAndKeepsSubsequentWritesWithOrWithoutAnExistingBinder() throws Exception {
+        for (boolean existingBinder : List.of(false, true)) {
+            var target = converter.convert("original");
+            var main = target.getMainDocumentPart();
+            if (existingBinder) main.getJAXBNodesViaXPath("//w:p", false);
+            var original = main.getJaxbElement();
+            var custom = withMarker(pkg -> {
+                var paragraphs = assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", false));
+                assertEquals(1, paragraphs.size());
+                assertEquals("before", TextUtils.getText(paragraphs.get(0)));
+                main.addParagraphOfText("marker");
+            });
+            var blocks = custom.renderBlocks("before<marker></marker>after", target);
+            assertEquals(2, blocks.size());
+            assertEquals("markerafter", TextUtils.getText(blocks.get(1)));
+            assertSame(original, main.getJaxbElement());
+            assertEquals("original", TextUtils.getText(main.getJAXBNodesViaXPath("//w:p", false).get(0)));
+        }
+    }
+
+    @Test
+    void customHandlerCanWriteToAnUninitializedMainPart() throws Exception {
+        var target = new WordprocessingMLPackage();
+        target.addTargetPart(new MainDocumentPart());
+        var custom = withMarker(pkg -> pkg.getMainDocumentPart().addParagraphOfText("marker"));
+        var blocks = custom.renderBlocks("<marker></marker>", target);
+        assertEquals(1, blocks.size());
+        assertEquals("marker", TextUtils.getText(blocks.get(0)));
+        assertTrue(target.getMainDocumentPart().getContent().isEmpty());
+    }
+
+    @Test
+    void missingMainPartDoesNotMaskHandlerValidation() {
+        var failure = new IllegalArgumentException("invalid marker");
+        var custom = withMarker(pkg -> { throw failure; });
+        assertSame(failure, assertThrows(IllegalArgumentException.class,
+                () -> custom.renderBlocks("<marker></marker>", new WordprocessingMLPackage())));
+    }
+
+    @Test
+    void appendingWithANoOpHandlerStillRequiresAMainPart() {
+        var custom = withMarker(pkg -> {});
+        assertThrows(NullPointerException.class,
+                () -> custom.convert("<marker></marker>", new WordprocessingMLPackage()));
+    }
+
+    @Test
+    void addingAMissingMainPartDuringIsolatedRenderingIsRejected() throws Exception {
+        var target = new WordprocessingMLPackage();
+        var replacement = new MainDocumentPart();
+        var custom = withMarker(pkg -> assertDoesNotThrow(() -> pkg.addTargetPart(replacement)));
+        var error = assertThrows(IllegalStateException.class,
+                () -> custom.renderBlocks("<marker></marker>", target));
+        assertTrue(error.getMessage().contains("Discard the package"));
+    }
+
+    @Test
+    void clearingTheRootCannotReloadStoredContentIntoTheFragment() throws Exception {
+        var saved = new ByteArrayOutputStream();
+        converter.convert("original").save(saved);
+        var target = WordprocessingMLPackage.load(new ByteArrayInputStream(saved.toByteArray()));
+        var main = target.getMainDocumentPart();
+        var original = main.getJaxbElement();
+        var custom = withMarker(pkg -> main.setJaxbElement((org.docx4j.wml.Document) null));
+        assertThrows(IllegalStateException.class, () -> custom.renderBlocks("<marker></marker>", target));
+        assertSame(original, main.getJaxbElement());
+        assertEquals("original", TextUtils.getText(original));
+    }
+
+    @Test
+    void changingPackageUserDataCannotRedirectLaterText() throws Exception {
+        var target = converter.convert("prefix");
+        var custom = withMarker(pkg -> {
+            pkg.setUserData(RunUtils.class.getName(), null);
+            pkg.setUserData(RunUtils.class.getName() + ".output", null);
+        });
+        var blocks = custom.renderBlocks("before<marker></marker>after", target);
+        assertEquals("beforeafter", TextUtils.getText(blocks.get(0)));
+        assertEquals("prefix", TextUtils.getText(RunUtils.getCurrentParagraph(target)));
+    }
+}

@@ -27,7 +27,6 @@ final class Hyperlinks {
     private static final class Link {
         private final String target;
         private String relationshipId;
-        private P.Hyperlink lastLink;
 
         private Link(String target) {
             this.target = target;
@@ -56,10 +55,15 @@ final class Hyperlinks {
         }
         var added = new ArrayList<>(content.subList(start, content.size()));
         content.subList(start, content.size()).clear();
-        if (start == 0 || XmlUtils.unwrap(content.get(start - 1)) != link.lastLink) {
-            link.lastLink = RunUtils.getObjectFactory().createPHyperlink();
-            link.lastLink.setId(link.relationshipId);
-            content.add(RunUtils.getObjectFactory().createPHyperlink(link.lastLink));
+        // XPath can replace the entire JAXB tree. Continue the live link for this anchor.
+        Object previous = start == 0 ? null : XmlUtils.unwrap(content.get(start - 1));
+        P.Hyperlink hyperlink;
+        if (previous instanceof P.Hyperlink && link.relationshipId.equals(((P.Hyperlink) previous).getId())) {
+            hyperlink = (P.Hyperlink) previous;
+        } else {
+            hyperlink = RunUtils.getObjectFactory().createPHyperlink();
+            hyperlink.setId(link.relationshipId);
+            content.add(RunUtils.getObjectFactory().createPHyperlink(hyperlink));
         }
         for (Object item : added) {
             Object element = XmlUtils.unwrap(item);
@@ -67,7 +71,7 @@ final class Hyperlinks {
                 applyLinkStyle((R) element, wordPackage);
             }
         }
-        link.lastLink.getContent().addAll(added);
+        hyperlink.getContent().addAll(added);
     }
 
     boolean hasTarget(Node anchor) {

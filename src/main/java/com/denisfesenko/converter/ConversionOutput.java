@@ -1,0 +1,165 @@
+package com.denisfesenko.converter;
+
+import com.denisfesenko.util.ConverterUtils;
+import com.denisfesenko.util.RunUtils;
+import org.docx4j.XmlUtils;
+import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
+import org.docx4j.openpackaging.parts.relationships.Namespaces;
+import org.docx4j.wml.Body;
+import org.docx4j.wml.ContentAccessor;
+import org.docx4j.wml.P;
+
+import java.util.List;
+
+/** One traversal's block destination. Parts and relationships always belong to the supplied package. */
+final class ConversionOutput implements ContentAccessor, AutoCloseable {
+    // Keep this key in sync with RunUtils.OUTPUT_KEY. The bridge is suspended
+    // during direct package writes, so a custom handler cannot redirect subsequent output.
+    private static final String KEY = RunUtils.class.getName() + ".output";
+
+    final WordprocessingMLPackage wordPackage;
+    private final Body detached;
+    private final Object previous;
+    private Object detachedTree;
+
+    static ConversionOutput appendTo(WordprocessingMLPackage wordPackage) {
+        return new ConversionOutput(wordPackage, null);
+    }
+
+    static ConversionOutput isolated(WordprocessingMLPackage wordPackage) {
+        return new ConversionOutput(wordPackage, RunUtils.getObjectFactory().createBody());
+    }
+
+    private ConversionOutput(WordprocessingMLPackage wordPackage, Body detached) {
+        this.wordPackage = wordPackage;
+        this.detached = detached;
+        previous = wordPackage == null ? null : wordPackage.getUserData(KEY);
+        if (detached != null || previous != null) wordPackage.setUserData(KEY, this);
+    }
+
+    @Override
+    public void close() {
+        if (detached != null || previous != null) wordPackage.setUserData(KEY, previous);
+    }
+
+    @Override
+    public List<Object> getContent() {
+        return detached != null ? detached.getContent() : wordPackage.getMainDocumentPart().getContent();
+    }
+
+    private int blockCount() {
+        // Allow the handler to report its own validation errors before requiring a main part.
+        if (detached == null && wordPackage.getMainDocumentPart() == null) return 0;
+        return getContent().size();
+    }
+
+    P lastParagraph() {
+        var content = getContent();
+        return paragraphAt(content, content.size() - 1);
+    }
+
+    private static P paragraphAt(List<Object> content, int index) {
+        if (index < 0 || index >= content.size()) return null;
+        Object block = content.get(index);
+        return block instanceof P ? (P) block : null;
+    }
+
+    private Object tree() {
+        if (detached != null) return detachedTree;
+        var main = wordPackage.getMainDocumentPart();
+        return main == null ? null : main.getContent();
+    }
+
+    /** A handler can replace a paragraph in place, or XPath can rebuild the entire JAXB tree. */
+    final class ParagraphPosition {
+        final int blocks = blockCount();
+        private final P paragraph = blocks == 0 ? null : lastParagraph();
+        private final Object originalTree = tree();
+        final int inlines = paragraph == null ? 0 : paragraph.getContent().size();
+
+        boolean rebuilt() {
+            return originalTree != tree();
+        }
+
+        /** Earlier blocks can move or disappear. Only a rebuilt tree invalidates the original reference. */
+        P live() {
+            return paragraph != null && rebuilt() ? paragraphAt(getContent(), blocks - 1) : paragraph;
+        }
+
+        boolean matches(P current) {
+            if (current == paragraph) return true;
+            // After a rebuild, assume the handler preserved existing blocks at their positions.
+            return paragraph != null && current != null && rebuilt() && blocks == blockCount();
+        }
+
+        int startOfNewContent(P current) {
+            return matches(current) ? inlines : 0;
+        }
+    }
+
+    ParagraphPosition position() {
+        return new ParagraphPosition();
+    }
+
+    /** Give direct package writes and RunUtils calls the same view, even if a handler replaces the JAXB tree. */
+    void withHandlerBody(Runnable handler) {
+        if (detached == null) {
+            handler.run();
+            return;
+        }
+        var main = wordPackage.getMainDocumentPart();
+        if (main == null) {
+            handler.run();
+            checkMainPart(main);
+            return;
+        }
+
+        main.getContent(); // Materialize the document and body for a lazily loaded part.
+        // docx4j caches sections on first access. Bind the model to the original page dimensions.
+        var model = wordPackage.getDocumentModel();
+        var sections = model.getSections();
+        var original = main.getJaxbElement();
+        // A refresh during the callback should still use the first section for image and table widths.
+        var section = sections.isEmpty() ? original.getBody().getSectPr() : sections.get(0).getSectPr();
+        detached.setSectPr(section == null ? null : XmlUtils.deepCopy(section));
+
+        var temporary = RunUtils.getObjectFactory().createDocument();
+        temporary.setBody(detached);
+        wordPackage.setUserData(KEY, null);
+        try {
+            // Setting the root also invalidates the XPath binder for the previous document.
+            main.setJaxbElement(temporary);
+            handler.run();
+            checkMainPart(main);
+            // getContent() would silently reload the saved document if the handler cleared the root.
+            if (!main.isUnmarshalled()) {
+                throw new IllegalStateException("A handler cleared the temporary document root");
+            }
+            // XPath itself can rebuild the tree. Keep the final blocks in the stable output list.
+            var content = main.getContent();
+            if (content != detached.getContent()) {
+                ConverterUtils.replaceListContent(detached.getContent(), content);
+                detachedTree = new Object();
+            }
+        } finally {
+            wordPackage.setUserData(KEY, this);
+            main.setJaxbElement(original);
+            // Returned blocks must not keep a temporary document alive through their parent chain.
+            detached.setParent(null);
+            detached.setSectPr(null);
+            if (wordPackage.getMainDocumentPart() != main) {
+                wordPackage.setPartShortcut(main, Namespaces.DOCUMENT);
+            }
+            // docx4j refresh() replaces the section list. Only rescan the restored document
+            // if the handler rebuilt the model against the temporary body.
+            if (model.getSections() != sections) model.refresh();
+        }
+    }
+
+    private void checkMainPart(MainDocumentPart expected) {
+        if (wordPackage.getMainDocumentPart() != expected) {
+            throw new IllegalStateException("A handler added or replaced the main document part. Discard the package.");
+        }
+    }
+}

@@ -20,6 +20,7 @@ import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.wml.P;
 import org.jsoup.Jsoup;
+import org.jsoup.nodes.Comment;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
@@ -47,6 +48,7 @@ public class HtmlToOpenXMLConverter {
             FontHandler.class, SpanHandler.class, UnderlineHandler.class, SubHandler.class, SupHandler.class);
 
     private final Map<String, TagHandler> tagHandlerMap;
+    private final Set<String> customTags = new HashSet<>();
 
     /**
      * Initializes default tag handlers with lenient validation of alignment and merge values.
@@ -90,6 +92,7 @@ public class HtmlToOpenXMLConverter {
                 throw new IllegalArgumentException("Tag " + TableHandler.INHERITED_STYLE_TAG + " is reserved for inherited cell styles");
             }
             tagHandlerMap.putAll(customTagHandlerMap);
+            customTags.addAll(customTagHandlerMap.keySet());
         }
     }
 
@@ -114,29 +117,53 @@ public class HtmlToOpenXMLConverter {
      */
     public WordprocessingMLPackage convert(String html, WordprocessingMLPackage wordMLPackage) {
         Document document = Jsoup.parseBodyFragment(html);
-        traverseDocument(document, wordMLPackage);
+        try (var output = ConversionOutput.appendTo(wordMLPackage)) {
+            traverseDocument(document, output);
+        }
         return wordMLPackage;
     }
 
-    private static P lastParagraph(List<Object> content) {
-        if (content == null || content.isEmpty()) return null;
-        Object last = content.get(content.size() - 1);
-        return last instanceof P ? (P) last : null;
+    /**
+     * Renders independent blocks for future table cell conversion (#29). Styles, numbering,
+     * images and relationships belong to the supplied package. On failure these resources
+     * can remain, and embedded images still count towards the document image limit.
+     * Discard the package if rollback is required. The result can be empty or end with a table.
+     * A cell renderer must supply a trailing paragraph when needed. After XPath queries a table
+     * can be wrapped in a {@code JAXBElement}. Use {@code XmlUtils.unwrap} before checking its type.
+     *
+     * <p>Custom handlers and table conversion see only the fragment in the main part.
+     * A replacement body supplies the new blocks on success. Changes to the temporary document
+     * background and its copied first-section settings are discarded. The shared document model
+     * can expose live sections of the original document. Handlers must not edit them.
+     * Adding or replacing the main part is unsupported. Discard the package if this happens,
+     * because restoring the main part shortcut does not roll back parts or relationships.
+     * Handlers that allocate identifiers such as bookmark IDs must account for the whole document.
+     *
+     * <p>Each callback resets the XPath binder. Repeated XPath queries can rebuild the growing
+     * fragment on every call and take quadratic time. After rendering, the next XPath query
+     * can invalidate previously obtained JAXB references. Before rendering a custom tag or table,
+     * the converter initializes the cached document model from the original document.
+     * Call {@code wordMLPackage.getDocumentModel().refresh()} after
+     * adding, replacing or removing sections. Do not retain an iterator over the main content
+     * across rendering or use the same package concurrently.
+     */
+    List<Object> renderBlocks(String html, WordprocessingMLPackage wordMLPackage) {
+        Document document = Jsoup.parseBodyFragment(html);
+        try (var output = ConversionOutput.isolated(wordMLPackage)) {
+            traverseDocument(document, output);
+            return output.getContent();
+        }
     }
 
-    /**
-     * Traverses the HTML document and processes each node with the appropriate tag handlers.
-     *
-     * @param document      the HTML document to be traversed
-     * @param wordMLPackage the WordprocessingMLPackage that will store the converted content
-     */
-    private void traverseDocument(Document document, WordprocessingMLPackage wordMLPackage) {
+    private void traverseDocument(Document document, ConversionOutput output) {
+        WordprocessingMLPackage wordMLPackage = output.wordPackage;
         List<Node> activeTags = new ArrayList<>();
         ListNumbering listNumbering = new ListNumbering();
         NodeTraversor.filter(new NodeFilter() {
             private boolean paragraphEnded;
             private Node lastInlineBlock;
-            private P pendingListParagraph;
+            private ConversionOutput.ParagraphPosition pendingListParagraph;
+            private ConversionOutput.ParagraphPosition handlerParagraph;
             private Node pendingListItem;
 
             private boolean isBuiltInListItem(Node node) {
@@ -168,34 +195,85 @@ public class HtmlToOpenXMLConverter {
                 }
             }
 
+            private void invoke(Node node, TagHandler handler) {
+                boolean custom = customTags.contains(node.nodeName());
+                // TableHandler still assembles cells through the main part until #29.
+                if (!custom && !(handler instanceof TableHandler)) {
+                    handleTag(node, handler);
+                    return;
+                }
+                var before = custom && pendingListItem != null ? output.position() : null;
+                output.withHandlerBody(() -> handleTag(node, handler));
+                if (before == null) return;
+                P current = output.lastParagraph();
+                if (current == null) return;
+                int blocks = output.getContent().size();
+                // A handler may remove the marker without moving the paragraph during an XPath rebuild.
+                if (current == pendingListParagraph.live() && (hasNumbering(current) || blocks == before.blocks)) {
+                    pendingListParagraph = output.position();
+                } else if (blocks >= before.blocks
+                        && current.getContent().size() > before.startOfNewContent(current)) {
+                    handlerParagraph = output.position();
+                }
+            }
+
+            private void handleTag(Node node, TagHandler handler) {
+                if (handler instanceof TableHandler) {
+                    ((TableHandler) handler).handleTag(node, wordMLPackage, HtmlToOpenXMLConverter.this);
+                } else {
+                    handler.handleTag(node, wordMLPackage);
+                }
+            }
+
             private void handleImage(Node node, TagHandler handler) {
-                List<Object> content = wordMLPackage.getMainDocumentPart() == null ? null
-                        : wordMLPackage.getMainDocumentPart().getContent();
-                int previousDocumentSize = content == null ? 0 : content.size();
-                P previousParagraph = lastParagraph(content);
-                int previousParagraphSize = previousParagraph == null ? 0 : previousParagraph.getContent().size();
+                var before = output.position();
                 Node block = InlineCss.closestBlock(node);
                 boolean newBlock = lastInlineBlock != null && block != lastInlineBlock
                         && (block == null || !block.nodeName().equals("p"));
-                if (paragraphEnded || (newBlock && previousParagraphSize > 0)) {
+                if (paragraphEnded || (newBlock && before.inlines > 0)) {
                     RunUtils.createParagraph(wordMLPackage, null);
                 }
                 // Keep validation/embedding exceptions unchanged. Only commit paragraph
                 // state and alignment if the handler actually produced image or alt content.
-                handler.handleTag(node, wordMLPackage);
-                content = wordMLPackage.getMainDocumentPart().getContent();
-                P paragraph = lastParagraph(content);
-                boolean added = paragraph != null && (paragraph == previousParagraph
-                        ? paragraph.getContent().size() > previousParagraphSize : !paragraph.getContent().isEmpty());
-                if (added) {
+                invoke(node, handler);
+                List<Object> content = output.getContent();
+                P paragraph = output.lastParagraph();
+                if (paragraph != null && paragraph.getContent().size() > before.startOfNewContent(paragraph)) {
                     indentListContinuation(node, paragraph);
                     InlineCss.alignImplicitParagraph(node, paragraph);
                     lastInlineBlock = block;
                     paragraphEnded = false;
-                } else if (content.size() > previousDocumentSize && paragraph != null && paragraph.getContent().isEmpty()) {
+                } else if (content.size() > before.blocks && paragraph != null && paragraph.getContent().isEmpty()) {
                     // Discard the speculative block boundary for a source without an alt fallback.
                     content.remove(content.size() - 1);
                 }
+            }
+
+            private void clearPendingListItem() {
+                pendingListItem = null;
+                pendingListParagraph = null;
+                handlerParagraph = null;
+            }
+
+            private boolean hasNumbering(P paragraph) {
+                return paragraph.getPPr() != null && paragraph.getPPr().getNumPr() != null;
+            }
+
+            private P emptyListParagraph(Node node) {
+                if (pendingListItem == null || node.parentNode() != pendingListItem) return null;
+                P current = pendingListParagraph.live();
+                if (current == null || !current.getContent().isEmpty()) return null;
+                // Only a positional lookup needs the marker to confirm this is still the list item.
+                if (pendingListParagraph.rebuilt() && !hasNumbering(current)) return null;
+                return current;
+            }
+
+            private boolean separatesHandlerText(Node node) {
+                if (handlerParagraph == null || !handlerParagraph.matches(output.lastParagraph())) return false;
+                Node next = node.nextSibling();
+                while (next instanceof Comment) next = next.nextSibling();
+                if (next instanceof TextNode) return !((TextNode) next).isBlank();
+                return next instanceof Element && !((Element) next).isBlock();
             }
 
             private FilterResult handleNode(Node node, boolean linkedBreak) {
@@ -204,38 +282,38 @@ public class HtmlToOpenXMLConverter {
                     var properties = RunUtils.getObjectFactory().createPPr();
                     listNumbering.numberItem(node, properties, wordMLPackage);
                     RunUtils.createParagraph(wordMLPackage, properties);
-                    pendingListParagraph = RunUtils.getCurrentParagraph(wordMLPackage);
+                    pendingListParagraph = output.position();
+                    handlerParagraph = null;
                     pendingListItem = node;
                     paragraphEnded = false;
                     lastInlineBlock = node;
                 }
                 if (tagHandler != null) {
-                    if (node instanceof TextNode && ((TextNode) node).isBlank()
-                            && (ListNumbering.isList(node.parentNode())
-                                || (pendingListItem != null && node.parentNode() == pendingListItem && pendingListParagraph.getContent().isEmpty()))) {
+                    P emptyItem = emptyListParagraph(node);
+                    boolean blank = node instanceof TextNode && ((TextNode) node).isBlank();
+                    if (blank && (ListNumbering.isList(node.parentNode())
+                            || (emptyItem != null && !separatesHandlerText(node)))) {
                         return FilterResult.CONTINUE;
                     }
                     boolean heading = tagHandler instanceof HeadingHandler;
                     if (heading && isEmptyHeading((Element) node)) {
                         return FilterResult.SKIP_ENTIRELY;
                     }
-                    if (pendingListItem != null && node.parentNode() == pendingListItem
-                            && (heading || ("p".equals(node.nodeName()) && tagHandler.getClass() == ParagraphHandler.class))
-                            && pendingListParagraph.getContent().isEmpty()
-                            && lastParagraph(wordMLPackage.getMainDocumentPart().getContent()) == pendingListParagraph) {
-                        var content = wordMLPackage.getMainDocumentPart().getContent();
-                        tagHandler.handleTag(node, wordMLPackage);
-                        var paragraph = lastParagraph(content);
-                        if (paragraph.getPPr() == null) paragraph.setPPr(RunUtils.getObjectFactory().createPPr());
-                        paragraph.getPPr().setNumPr(pendingListParagraph.getPPr().getNumPr());
-                        content.remove(pendingListParagraph);
-                        pendingListItem = null;
-                        pendingListParagraph = null;
+                    if (emptyItem != null && emptyItem == output.lastParagraph() && (heading
+                            || ("p".equals(node.nodeName()) && tagHandler.getClass() == ParagraphHandler.class))) {
+                        invoke(node, tagHandler);
+                        var paragraph = output.lastParagraph();
+                        if (hasNumbering(emptyItem)) {
+                            if (paragraph.getPPr() == null) paragraph.setPPr(RunUtils.getObjectFactory().createPPr());
+                            paragraph.getPPr().setNumPr(emptyItem.getPPr().getNumPr());
+                        }
+                        output.getContent().remove(emptyItem);
+                        clearPendingListItem();
                         paragraphEnded = false;
                         lastInlineBlock = node;
                         return FilterResult.CONTINUE;
                     }
-                    if (paragraphEnded && node instanceof TextNode && ((TextNode) node).isBlank()) {
+                    if (paragraphEnded && blank) {
                         return FilterResult.CONTINUE;
                     }
                     if (tagHandler instanceof ImageHandler && !tagHandler.isRepeatable()) {
@@ -243,7 +321,7 @@ public class HtmlToOpenXMLConverter {
                         return FilterResult.CONTINUE;
                     }
                     if (heading) {
-                        tagHandler.handleTag(node, wordMLPackage);
+                        invoke(node, tagHandler);
                         paragraphEnded = false;
                         lastInlineBlock = node;
                         return FilterResult.CONTINUE;
@@ -259,15 +337,18 @@ public class HtmlToOpenXMLConverter {
                         var paragraph = RunUtils.getCurrentParagraph(wordMLPackage);
                         if (block != lastInlineBlock && lastInlineBlock != null && !paragraph.getContent().isEmpty()
                                 && (block == null || !block.nodeName().equals("p"))) {
-                            if (node instanceof TextNode && ((TextNode) node).isBlank()) return FilterResult.CONTINUE;
+                            if (blank) return FilterResult.CONTINUE;
                             RunUtils.createParagraph(wordMLPackage, null);
                             paragraph = RunUtils.getCurrentParagraph(wordMLPackage);
                         }
                         if (linkedBreak) {
                             paragraph.getContent().add(RunUtils.getObjectFactory().createR());
                         }
-                        indentListContinuation(node, paragraph);
-                        InlineCss.alignImplicitParagraph(node, paragraph);
+                        // A separator between words must preserve the handler's paragraph formatting.
+                        if (!blank || emptyItem == null) {
+                            indentListContinuation(node, paragraph);
+                            InlineCss.alignImplicitParagraph(node, paragraph);
+                        }
                         lastInlineBlock = block;
                     }
                     if (tagHandler instanceof PlainTextHandler) {
@@ -289,23 +370,23 @@ public class HtmlToOpenXMLConverter {
                                 if (BUILT_IN_FORMATTING.contains(handler.getClass())) {
                                     handler.handleTag(node, List.of(source), wordMLPackage);
                                 } else if (invokedCustomHandlers.add(handler)) {
-                                    handler.handleTag(node, contexts.get(handler), wordMLPackage);
+                                    output.withHandlerBody(() ->
+                                            handler.handleTag(node, contexts.get(handler), wordMLPackage));
                                 }
                             }
                             InlineCss.apply(source, wordMLPackage);
                         }
-                        tagHandler.handleTag(node, wordMLPackage);
+                        invoke(node, tagHandler);
                     } else if (tagHandler instanceof TableHandler) {
-                        ((TableHandler) tagHandler).handleTag(node, wordMLPackage, HtmlToOpenXMLConverter.this);
+                        invoke(node, tagHandler);
                         return FilterResult.SKIP_CHILDREN;
                     } else if (tagHandler.isRepeatable()) {
                         activeTags.add(node);
                     } else {
-                        var content = wordMLPackage.getMainDocumentPart().getContent();
-                        P previous = lastParagraph(content);
-                        tagHandler.handleTag(node, wordMLPackage);
-                        P paragraph = lastParagraph(content);
-                        if (paragraph != null && paragraph != previous) {
+                        var before = output.position();
+                        invoke(node, tagHandler);
+                        P paragraph = output.lastParagraph();
+                        if (paragraph != null && !before.matches(paragraph)) {
                             indentListContinuation(node, paragraph);
                         }
                     }
@@ -323,13 +404,11 @@ public class HtmlToOpenXMLConverter {
                         ? Hyperlinks.enclosingAnchor(node) : null;
                 if (anchor == null || !hyperlinks.hasTarget(anchor)) return handleNode(node, false);
 
-                var content = wordMLPackage.getMainDocumentPart().getContent();
-                P previous = lastParagraph(content);
-                int size = previous == null ? 0 : previous.getContent().size();
+                var before = output.position();
                 FilterResult result = handleNode(node, handler.getClass() == BreakHandler.class);
-                P paragraph = lastParagraph(content);
+                P paragraph = output.lastParagraph();
                 if (paragraph != null) {
-                    hyperlinks.wrapContent(anchor, paragraph, paragraph == previous ? size : 0, wordMLPackage);
+                    hyperlinks.wrapContent(anchor, paragraph, before.startOfNewContent(paragraph), wordMLPackage);
                 }
                 return result;
             }
@@ -340,10 +419,7 @@ public class HtmlToOpenXMLConverter {
                 activeTags.remove(node);
                 if (isBuiltInListItem(node)) {
                     paragraphEnded = true;
-                    if (node == pendingListItem) {
-                        pendingListItem = null;
-                        pendingListParagraph = null;
-                    }
+                    if (node == pendingListItem) clearPendingListItem();
                 }
                 if (node.nodeName().equals("p") || node == lastInlineBlock) paragraphEnded = true;
                 return FilterResult.CONTINUE;

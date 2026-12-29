@@ -1,6 +1,7 @@
 package com.denisfesenko.converter;
 
 import com.denisfesenko.handler.ParagraphHandler;
+import org.docx4j.TextUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.wml.NumberFormat;
@@ -14,14 +15,19 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ListConversionTest {
+    private static final String TABLE = "<table><tr><td>cell</td></tr></table>";
+
     @Test
     void writesNumberingForNestedAndIndependentLists() throws Exception {
         var converter = new HtmlToOpenXMLConverter();
@@ -106,6 +112,83 @@ class ListConversionTest {
                     .getMainDocumentPart();
             assertNull(main.getNumberingDefinitionsPart(), tag);
             assertTrue(main.getContent().stream().map(P.class::cast).allMatch(p -> p.getPPr() == null), tag);
+        }
+    }
+
+    private static List<Object> listItem(String content, boolean isolated) throws Exception {
+        var converter = new HtmlToOpenXMLConverter();
+        String html = "<ul><li>" + content + "</li></ul>";
+        var blocks = isolated ? converter.renderBlocks(html, converter.convert("prefix"))
+                : converter.convert(html).getMainDocumentPart().getContent();
+        assertNotNull(numbering((P) blocks.get(0)));
+        return blocks;
+    }
+
+    @Test
+    void trailingWhitespaceAfterATableDoesNotAddAnEmptyListParagraph() throws Exception {
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = listItem(TABLE + "\n  ", isolated);
+            assertEquals(2, blocks.size());
+            assertInstanceOf(Tbl.class, blocks.get(1));
+        }
+    }
+
+    @Test
+    void paragraphAfterATableKeepsTheMarkerBeforeTheTable() throws Exception {
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = listItem(TABLE + "\n  <p>text</p>", isolated);
+            assertEquals(3, blocks.size());
+            assertInstanceOf(Tbl.class, blocks.get(1));
+            assertContinuation((P) blocks.get(2), 720);
+            assertEquals("text", TextUtils.getText(blocks.get(2)));
+        }
+    }
+
+    @Test
+    void indentationAroundInlineTextAfterATableIsIgnored() throws Exception {
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = listItem(TABLE + " <b>after</b>\n  ", isolated);
+            assertEquals(3, blocks.size());
+            assertInstanceOf(Tbl.class, blocks.get(1));
+            assertEquals("after", TextUtils.getText(blocks.get(2)));
+        }
+    }
+
+    @Test
+    void ruleAfterATableDoesNotIntroduceALeadingSpace() throws Exception {
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = listItem(TABLE + "<hr> <b>after</b>", isolated);
+            assertEquals(3, blocks.size());
+            assertEquals("after", TextUtils.getText(blocks.get(2)));
+        }
+    }
+
+    @Test
+    void onlyTheFirstParagraphReceivesTheMarkerEvenWhenEmpty() throws Exception {
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = listItem("<p></p><p>two</p>", isolated);
+            assertEquals(2, blocks.size());
+            assertTrue(((P) blocks.get(0)).getContent().isEmpty());
+            assertEquals("two", TextUtils.getText(blocks.get(1)));
+            assertContinuation((P) blocks.get(1), 720);
+        }
+    }
+
+    @Test
+    void ignoredImageLeavesTheListMarkerForFollowingText() throws Exception {
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = listItem("<img src='unsupported'>text", isolated);
+            assertEquals(1, blocks.size());
+            assertEquals("text", TextUtils.getText(blocks.get(0)));
+        }
+    }
+
+    @Test
+    void imageInALeadingDivUsesTheEmptyNumberedParagraph() throws Exception {
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = listItem("<div><img alt='cap'></div>", isolated);
+            assertEquals(1, blocks.size());
+            assertEquals("cap", TextUtils.getText(blocks.get(0)));
         }
     }
 
