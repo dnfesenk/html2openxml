@@ -11,6 +11,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 
 def markdown_blocks(text):
@@ -183,7 +184,7 @@ def runtime_jars(jar, classpath_file):
             raise RuntimeError(f"Missing JAR: {path}")
         try:
             check_bytecode(path, require_classes=path == jar)
-        except zipfile.BadZipFile as error:
+        except (zipfile.BadZipFile, zlib.error, NotImplementedError) as error:
             raise RuntimeError(f"Invalid JAR: {path} ({error})") from error
     return jars
 
@@ -207,26 +208,35 @@ def check_docx(path):
         raise RuntimeError(f"Unexpected DOCX text: {text!r}")
 
 
-def check_java(tool):
-    """Reject unsupported versions and return whether the expected major was verified."""
-    result = subprocess.run([tool, "-version"], check=True, timeout=30, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    print(result.stdout.strip(), flush=True)
+def expected_java():
     expected = os.environ.get("EXPECTED_JAVA", "").strip()
-    if expected and not re.fullmatch(r"[1-9][0-9]*", expected):
-        raise RuntimeError(f"EXPECTED_JAVA must be a major version such as 11, got {expected!r}")
+    if expected and (not re.fullmatch(r"[1-9][0-9]*", expected) or int(expected) < 11):
+        raise RuntimeError(f"EXPECTED_JAVA must be a major version of 11 or later, got {expected!r}")
+    return expected
+
+
+def check_java(tool, expected=None):
+    if expected is None:
+        expected = expected_java()
+    try:
+        result = subprocess.run([tool, "-version"], check=True, timeout=30, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except FileNotFoundError as error:
+        raise RuntimeError(f"Cannot find {tool}. A full JDK is required. Check JAVA_HOME and PATH.") from error
+    except subprocess.CalledProcessError as error:
+        output = (error.stdout or "").strip()
+        raise RuntimeError(f"{tool} -version failed (exit {error.returncode}): {output}") from error
+    print(result.stdout.strip(), flush=True)
     match = re.search(r'(?:version "|javac )(1\.\d+|\d+)', result.stdout)
     detected = match[1] if match else "unrecognized"
-    if detected.startswith("1."):
-        raise RuntimeError(f"Legacy Java {detected} detected for {tool}. Java 11 or later is required")
-    if match and int(detected) < 11:
-        raise RuntimeError(f"Java {detected} detected for {tool}. Java 11 or later is required")
+    if match and int(detected.partition(".")[0]) < 11:
+        prefix = "Legacy " if detected.startswith("1.") else ""
+        raise RuntimeError(f"{prefix}Java {detected} detected for {tool}. Java 11 or later is required")
     if expected and detected != expected:
         raise RuntimeError(f"Expected Java {expected} for {tool}, detected {detected}")
     if not expected:
         print(f"WARNING: EXPECTED_JAVA unset or blank. Version not verified for {tool} "
               f"(detected: {detected})", file=sys.stderr)
-    return bool(expected)
 
 
 def usage_source(readme):
@@ -250,6 +260,7 @@ def build_paths(root, pom, artifact, version):
 
 
 def main():
+    expected = expected_java()
     root = Path(__file__).resolve().parent.parent
     readme = (root / "README.md").read_text(encoding="utf-8")
     example = usage_source(readme)
@@ -271,8 +282,8 @@ def main():
     java = str(Path(java_home) / "bin" / "java") if java_home else "java"
     javac = str(Path(java_home) / "bin" / "javac") if java_home else "javac"
     classpath = os.pathsep.join(map(str, jars))
-    java_checked = check_java(java)
-    javac_checked = check_java(javac)
+    check_java(java, expected)
+    check_java(javac, expected)
     with tempfile.TemporaryDirectory(prefix="html2openxml-readme-") as work:
         work_dir = Path(work)
         source = work_dir / "Main.java"
@@ -288,7 +299,7 @@ def main():
             if output.is_file():
                 shutil.copyfile(output, jar.parent / "failed-readme-output.docx")
             raise
-    note = "" if java_checked and javac_checked else " (Java version unchecked)"
+    note = "" if expected else " (Java version unchecked)"
     print("PASS: installation coordinates and changelog, bytecode <= 55, "
           f"Java 11 compilation and DOCX content{note}")
 
