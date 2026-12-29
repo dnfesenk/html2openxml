@@ -123,21 +123,32 @@ The `release` profile in [pom.xml](pom.xml) uses the
 Configure GPG to sign with the **primary key**. [Central cannot verify signatures made
 with a signing subkey](https://central.sonatype.org/publish/requirements/gpg/#delete-a-sub-key).
 Replace `FINGERPRINT` throughout with the primary key's full uppercase fingerprint without
-spaces. Publish the public key to a
+spaces. Keep the quoted `!` in both Maven signing commands to
+[select that exact key](https://www.gnupg.org/documentation/manuals/gnupg/Specify-a-User-ID.html)
+even when a signing subkey is available.
+
+Publish the public key to a
 [supported keyserver](https://central.sonatype.org/publish/requirements/gpg/#distributing-your-public-key)
 with `gpg --keyserver hkps://keyserver.ubuntu.com --send-keys FINGERPRINT`.
 Fetch it into a temporary keyring and confirm the displayed fingerprint matches.
+The example uses the [system resolver](https://www.gnupg.org/documentation/manuals/gnupg/Dirmngr-Options.html)
+to avoid `keyserver receive failed: Invalid argument` observed on macOS.
 
 ```sh
 (
   set -e
   GNUPGHOME=$(mktemp -d)
   export GNUPGHOME
-  trap 'rm -rf "$GNUPGHOME"' EXIT
+  trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
+  printf '%s\n' standard-resolver > "$GNUPGHOME/dirmngr.conf"
   gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys FINGERPRINT
   gpg --fingerprint FINGERPRINT
 )
 ```
+
+If `--send-keys` fails with the same error, add `standard-resolver` on its own line to
+`dirmngr.conf` in your usual GnuPG directory (`gpgconf --list-dirs homedir`). Preserve
+the existing settings. Run `gpgconf --kill dirmngr` and retry the upload of the public key.
 
 Generate a user token in the Central Portal account settings.
 Export the token username as `CENTRAL_TOKEN_USERNAME` and the token password as
@@ -175,7 +186,8 @@ Stop on any failure. Wait until Maven Central serves the release before merging 
    referenced variables are exported and nonempty without printing their values.
 
    ```sh
-   python3 scripts/check_central.py && mvn -Prelease clean deploy -Dcentral.skipUpload=true
+   python3 scripts/check_central.py &&
+     mvn -Prelease clean deploy -Dcentral.skipUpload=true -Dgpg.keyname='FINGERPRINT!'
    ```
 
    The dry run skips upload and cannot authenticate the token. Check its expiration in the
@@ -201,6 +213,7 @@ Stop on any failure. Wait until Maven Central serves the release before merging 
          exit 1
        fi
      done
+     echo "All signatures verified"
    )
    ```
 
@@ -229,13 +242,16 @@ Stop on any failure. Wait until Maven Central serves the release before merging 
    with `git push --no-follow-tags origin refs/tags/vX.Y.Z` and wait for tag CI to pass.
    After the tag is pushed, follow [Abandoned tags](#abandoned-tags) if a fix needs a new commit.
 4. From a clean checkout of that tag, recheck the token settings in the upload shell,
-   sign and upload the release, then wait for validation.
+   sign and upload the release.
 
    ```sh
-   python3 scripts/check_central.py && mvn -Prelease deploy
+   python3 scripts/check_central.py && mvn -Prelease deploy -Dgpg.keyname='FINGERPRINT!'
    ```
 
-   If validation fails, drop the failed deployment in the Portal and fix the cause.
+   Maven signs a new bundle for upload. In this checkout, rerun the signature loop from
+   step 2 on that bundle with the same primary fingerprint. Require `All signatures verified`
+   and successful Portal validation before publishing.
+   If either check fails, drop the deployment in the Portal and fix the cause.
    If the fix requires a new commit, follow [Abandoned tags](#abandoned-tags).
 5. Because `autoPublish` is disabled, publish manually in the Central Portal after validation.
    Verify that Maven Central serves both the POM and JAR.

@@ -47,6 +47,9 @@ class InstallationTest(unittest.TestCase):
         self.check()
         self.check(version="2.11.0-SNAPSHOT")
 
+    def test_empty_tag_and_date_are_treated_as_unset(self):
+        self.check(release_tag="", tag_date="")
+
     def test_release_tag_matches_exact_release_version(self):
         self.check(release_tag="v2.10.0", tag_date="2026-02-01")
         for tag in ("v2.9.0", "2.10.0", "v2.010.0", "v2.10.0-rc1"):
@@ -80,7 +83,7 @@ class InstallationTest(unittest.TestCase):
     def test_snapshot_cannot_be_tagged(self):
         self.check(version="2.11.0-SNAPSHOT", release_tag="")
         for tag in ("v2.10.0", "v2.11.0", "v2.11.0-SNAPSHOT"):
-            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Release tag"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Set the POM to a release version"):
                 self.check(version="2.11.0-SNAPSHOT", release_tag=tag, tag_date="2026-02-01")
 
     def test_release_tag_requires_dated_heading(self):
