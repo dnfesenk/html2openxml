@@ -155,6 +155,26 @@ class ListConversionTest {
     }
 
     @Test
+    void ruleAfterATableDoesNotIntroduceALeadingSpace() throws Exception {
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = listItem(TABLE + "<hr> <b>after</b>", isolated);
+            assertEquals(3, blocks.size());
+            assertEquals("after", TextUtils.getText(blocks.get(2)));
+        }
+    }
+
+    @Test
+    void onlyTheFirstParagraphReceivesTheMarkerEvenWhenEmpty() throws Exception {
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = listItem("<p></p><p>two</p>", isolated);
+            assertEquals(2, blocks.size());
+            assertTrue(((P) blocks.get(0)).getContent().isEmpty());
+            assertEquals("two", TextUtils.getText(blocks.get(1)));
+            assertContinuation((P) blocks.get(1), 720);
+        }
+    }
+
+    @Test
     void ignoredImageLeavesTheListMarkerForFollowingText() throws Exception {
         for (boolean isolated : List.of(false, true)) {
             var blocks = listItem("<img src='unsupported'>text", isolated);

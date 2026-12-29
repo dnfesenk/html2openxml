@@ -78,15 +78,19 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         private final Object originalTree = tree();
         final int inlines = paragraph == null ? 0 : paragraph.getContent().size();
 
-        /** Resolve the original position even after XPath rebuilt the tree or a table was appended. */
+        boolean rebuilt() {
+            return originalTree != tree();
+        }
+
+        /** Earlier blocks can move or disappear. Only a rebuilt tree invalidates the original reference. */
         P live() {
-            return paragraph == null ? null : paragraphAt(getContent(), blocks - 1);
+            return paragraph != null && rebuilt() ? paragraphAt(getContent(), blocks - 1) : paragraph;
         }
 
         boolean matches(P current) {
             if (current == paragraph) return true;
             // After a rebuild, assume the handler preserved existing blocks at their positions.
-            return paragraph != null && current != null && originalTree != tree() && blocks == blockCount();
+            return paragraph != null && current != null && rebuilt() && blocks == blockCount();
         }
 
         int startOfNewContent(P current) {

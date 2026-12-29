@@ -127,7 +127,8 @@ public class HtmlToOpenXMLConverter {
      * images and relationships belong to the supplied package. On failure these resources
      * can remain, and embedded images still count towards the document image limit.
      * Discard the package if rollback is required. The result can be empty or end with a table.
-     * A cell renderer must supply a trailing paragraph when needed.
+     * A cell renderer must supply a trailing paragraph when needed. After XPath queries a table
+     * can be wrapped in a {@code JAXBElement}. Use {@code XmlUtils.unwrap} before checking its type.
      *
      * <p>Custom handlers and table conversion see only the fragment in the main part.
      * A replacement body supplies the new blocks on success. Changes to the temporary document
@@ -160,6 +161,7 @@ public class HtmlToOpenXMLConverter {
             private boolean paragraphEnded;
             private Node lastInlineBlock;
             private ConversionOutput.ParagraphPosition pendingListParagraph;
+            private ConversionOutput.ParagraphPosition handlerParagraph;
             private Node pendingListItem;
 
             private boolean isBuiltInListItem(Node node) {
@@ -192,11 +194,23 @@ public class HtmlToOpenXMLConverter {
             }
 
             private void invoke(Node node, TagHandler handler) {
+                boolean custom = customTags.contains(node.nodeName());
                 // TableHandler still assembles cells through the main part until #29.
-                if (handler instanceof TableHandler || customTags.contains(node.nodeName())) {
-                    output.withHandlerBody(() -> handleTag(node, handler));
-                } else {
+                if (!custom && !(handler instanceof TableHandler)) {
                     handleTag(node, handler);
+                    return;
+                }
+                var before = custom && pendingListItem != null ? output.position() : null;
+                output.withHandlerBody(() -> handleTag(node, handler));
+                if (before == null) return;
+                P current = output.lastParagraph();
+                if (current == null) return;
+                if (current == pendingListParagraph.live() && hasNumbering(current)) {
+                    // A later handler may shift the item again or rebuild the tree with XPath.
+                    pendingListParagraph = output.position();
+                } else if (output.getContent().size() >= before.blocks
+                        && current.getContent().size() > before.startOfNewContent(current)) {
+                    handlerParagraph = output.position();
                 }
             }
 
@@ -235,13 +249,19 @@ public class HtmlToOpenXMLConverter {
             private void clearPendingListItem() {
                 pendingListItem = null;
                 pendingListParagraph = null;
+                handlerParagraph = null;
+            }
+
+            private boolean hasNumbering(P paragraph) {
+                return paragraph.getPPr() != null && paragraph.getPPr().getNumPr() != null;
             }
 
             private P emptyListParagraph(Node node) {
                 if (pendingListItem == null || node.parentNode() != pendingListItem) return null;
                 P current = pendingListParagraph.live();
-                if (current == null || !current.getContent().isEmpty()
-                        || current.getPPr() == null || current.getPPr().getNumPr() == null) return null;
+                if (current == null || !current.getContent().isEmpty()) return null;
+                // Only a positional lookup needs the marker to confirm this is still the list item.
+                if (pendingListParagraph.rebuilt() && !hasNumbering(current)) return null;
                 return current;
             }
 
@@ -252,15 +272,19 @@ public class HtmlToOpenXMLConverter {
                     listNumbering.numberItem(node, properties, wordMLPackage);
                     RunUtils.createParagraph(wordMLPackage, properties);
                     pendingListParagraph = output.position();
+                    handlerParagraph = null;
                     pendingListItem = node;
                     paragraphEnded = false;
                     lastInlineBlock = node;
                 }
                 if (tagHandler != null) {
                     P emptyItem = emptyListParagraph(node);
-                    if (node instanceof TextNode && ((TextNode) node).isBlank()
-                            && (ListNumbering.isList(node.parentNode()) || emptyItem != null)) {
-                        return FilterResult.CONTINUE;
+                    boolean blank = node instanceof TextNode && ((TextNode) node).isBlank();
+                    if (blank) {
+                        if (ListNumbering.isList(node.parentNode())) return FilterResult.CONTINUE;
+                        // Preserve word spacing only while the handler's paragraph is current.
+                        if (emptyItem != null && (handlerParagraph == null
+                                || !handlerParagraph.matches(output.lastParagraph()))) return FilterResult.CONTINUE;
                     }
                     boolean heading = tagHandler instanceof HeadingHandler;
                     if (heading && isEmptyHeading((Element) node)) {
@@ -270,15 +294,17 @@ public class HtmlToOpenXMLConverter {
                             || ("p".equals(node.nodeName()) && tagHandler.getClass() == ParagraphHandler.class))) {
                         invoke(node, tagHandler);
                         var paragraph = output.lastParagraph();
-                        if (paragraph.getPPr() == null) paragraph.setPPr(RunUtils.getObjectFactory().createPPr());
-                        paragraph.getPPr().setNumPr(emptyItem.getPPr().getNumPr());
+                        if (hasNumbering(emptyItem)) {
+                            if (paragraph.getPPr() == null) paragraph.setPPr(RunUtils.getObjectFactory().createPPr());
+                            paragraph.getPPr().setNumPr(emptyItem.getPPr().getNumPr());
+                        }
                         output.getContent().remove(emptyItem);
                         clearPendingListItem();
                         paragraphEnded = false;
                         lastInlineBlock = node;
                         return FilterResult.CONTINUE;
                     }
-                    if (paragraphEnded && node instanceof TextNode && ((TextNode) node).isBlank()) {
+                    if (paragraphEnded && blank) {
                         return FilterResult.CONTINUE;
                     }
                     if (tagHandler instanceof ImageHandler && !tagHandler.isRepeatable()) {
@@ -302,14 +328,15 @@ public class HtmlToOpenXMLConverter {
                         var paragraph = RunUtils.getCurrentParagraph(wordMLPackage);
                         if (block != lastInlineBlock && lastInlineBlock != null && !paragraph.getContent().isEmpty()
                                 && (block == null || !block.nodeName().equals("p"))) {
-                            if (node instanceof TextNode && ((TextNode) node).isBlank()) return FilterResult.CONTINUE;
+                            if (blank) return FilterResult.CONTINUE;
                             RunUtils.createParagraph(wordMLPackage, null);
                             paragraph = RunUtils.getCurrentParagraph(wordMLPackage);
                         }
                         if (linkedBreak) {
                             paragraph.getContent().add(RunUtils.getObjectFactory().createR());
                         }
-                        indentListContinuation(node, paragraph);
+                        // Preserving a separator must not undo a handler's removal of paragraph properties.
+                        if (!blank || emptyItem == null) indentListContinuation(node, paragraph);
                         InlineCss.alignImplicitParagraph(node, paragraph);
                         lastInlineBlock = block;
                     }
@@ -350,11 +377,6 @@ public class HtmlToOpenXMLConverter {
                         P paragraph = output.lastParagraph();
                         if (paragraph != null && !before.matches(paragraph)) {
                             indentListContinuation(node, paragraph);
-                            // Subsequent whitespace can separate the handler's text from inline content.
-                            if (emptyItem != null && customTags.contains(node.nodeName())
-                                    && !paragraph.getContent().isEmpty()) {
-                                clearPendingListItem();
-                            }
                         }
                     }
                 }

@@ -36,11 +36,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class IsolatedHandlerTest {
     private final HtmlToOpenXMLConverter converter = new HtmlToOpenXMLConverter();
 
-    private static HtmlToOpenXMLConverter withMarker(Consumer<WordprocessingMLPackage> action) {
-        return new HtmlToOpenXMLConverter(Map.of("marker", new TagHandler() {
+    private static TagHandler handler(Consumer<WordprocessingMLPackage> action) {
+        return new TagHandler() {
             public boolean isRepeatable() { return false; }
             public void handleTag(Node node, WordprocessingMLPackage target) { action.accept(target); }
-        }));
+        };
+    }
+
+    private static HtmlToOpenXMLConverter withMarker(Consumer<WordprocessingMLPackage> action) {
+        return new HtmlToOpenXMLConverter(Map.of("marker", handler(action)));
     }
 
     @Test
@@ -291,12 +295,144 @@ class IsolatedHandlerTest {
     }
 
     @Test
-    void whitespaceAfterACustomListParagraphSeparatesInlineText() throws Exception {
+    void insertingAnEarlierBlockKeepsTheNumberOnTheItemText() throws Exception {
+        var custom = withMarker(pkg -> {
+            var main = pkg.getMainDocumentPart();
+            var top = main.addParagraphOfText("TOP");
+            main.getContent().remove(top);
+            main.getContent().add(0, top);
+        });
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ol><li><marker></marker><p>text</p></li></ol>", isolated);
+            assertEquals(2, blocks.size());
+            assertEquals("TOP", TextUtils.getText(blocks.get(0)));
+            assertEquals("text", TextUtils.getText(blocks.get(1)));
+            assertNotNull(((P) blocks.get(1)).getPPr().getNumPr());
+        }
+    }
+
+    @Test
+    void removingAnEarlierBlockKeepsTheNumberWithOrWithoutASeparateXPathQuery() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "remove", handler(pkg -> pkg.getMainDocumentPart().getContent().remove(0)),
+                "query", handler(IsolatedHandlerTest::queryParagraphs)));
+        String query = "<query></query>";
+        String remove = "<remove></remove>";
+        for (boolean isolated : List.of(false, true)) {
+            for (String tags : List.of(remove, query + remove, remove + query)) {
+                var blocks = render(custom, "<p>before</p><ol><li>" + tags + "\n<p>text</p></li></ol>", isolated);
+                assertEquals(1, blocks.size(), tags);
+                assertEquals("text", TextUtils.getText(blocks.get(0)));
+                assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            }
+        }
+    }
+
+    @Test
+    void removingNumberingDoesNotLeaveAnEmptyParagraph() throws Exception {
+        for (boolean clearProperties : List.of(false, true)) {
+            var custom = withMarker(pkg -> {
+                var paragraph = RunUtils.getCurrentParagraph(pkg);
+                if (clearProperties) paragraph.setPPr(null);
+                else paragraph.getPPr().setNumPr(null);
+            });
+            for (boolean isolated : List.of(false, true)) {
+                var blocks = render(custom, "<ul><li><marker></marker>\n<p>text</p></li></ul>", isolated);
+                assertEquals(1, blocks.size());
+                var paragraph = (P) blocks.get(0);
+                assertEquals("text", TextUtils.getText(paragraph));
+                if (paragraph.getPPr() != null) assertNull(paragraph.getPPr().getNumPr());
+            }
+        }
+    }
+
+    @Test
+    void removingTheItemParagraphDoesNotTurnWhitespaceIntoABlock() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "marker", handler(pkg -> pkg.getMainDocumentPart().getContent().clear()),
+                "query", handler(IsolatedHandlerTest::queryParagraphs)));
+        for (boolean isolated : List.of(false, true)) {
+            for (String next : List.of(" ", "<query></query>")) {
+                var blocks = render(custom, "<ul><li><marker></marker>" + next + "<p>two</p></li></ul>", isolated);
+                assertEquals(1, blocks.size());
+                assertEquals("two", TextUtils.getText(blocks.get(0)));
+            }
+        }
+    }
+
+    @Test
+    void replacementListParagraphGetsContinuationIndentation() throws Exception {
+        var custom = withMarker(pkg -> {
+            var main = pkg.getMainDocumentPart();
+            main.getContent().clear();
+            main.addParagraphOfText("replacement");
+        });
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ul><li>item<marker></marker></li></ul>", isolated);
+            assertEquals(1, blocks.size());
+            var paragraph = (P) blocks.get(0);
+            assertEquals("replacement", TextUtils.getText(paragraph));
+            assertNull(paragraph.getPPr().getNumPr());
+            assertEquals(BigInteger.valueOf(720), paragraph.getPPr().getInd().getLeft());
+        }
+    }
+
+    @Test
+    void whitespaceAfterATableIsIgnoredEvenAfterACustomParagraph() throws Exception {
         var custom = withMarker(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one"));
+        String html = "<ul><li><marker></marker><table><tr><td>cell</td></tr></table>\n</li></ul>";
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, html, isolated);
+            assertEquals(3, blocks.size());
+            assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            assertEquals("one", TextUtils.getText(blocks.get(1)));
+            assertInstanceOf(Tbl.class, blocks.get(2));
+        }
+    }
+
+    @Test
+    void emptyCustomParagraphDoesNotAcquireALeadingSpace() throws Exception {
+        var custom = withMarker(pkg -> RunUtils.createParagraph(pkg, null));
         for (boolean isolated : List.of(false, true)) {
             var blocks = render(custom, "<ul><li><marker></marker> <b>two</b></li></ul>", isolated);
             assertEquals(2, blocks.size());
-            assertEquals("one two", TextUtils.getText(blocks.get(1)));
+            assertEquals("two", TextUtils.getText(blocks.get(1)));
+        }
+    }
+
+    @Test
+    void trailingSpaceDoesNotRestoreIndentationRemovedByAHandler() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "marker", handler(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one")),
+                "reset", handler(pkg -> RunUtils.getCurrentParagraph(pkg).setPPr(null))));
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ul><li><marker></marker><reset></reset> </li></ul>", isolated);
+            assertEquals(2, blocks.size());
+            assertNull(((P) blocks.get(1)).getPPr());
+        }
+    }
+
+    @Test
+    void whitespaceAfterACustomListParagraphSeparatesInlineText() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "marker", handler(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one")),
+                "img", new ImageHandler() {
+                    @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                        pkg.getMainDocumentPart().addParagraphOfText("one");
+                    }
+                },
+                "table", new TableHandler() {
+                    @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                        pkg.getMainDocumentPart().addParagraphOfText("one");
+                    }
+                }));
+        for (boolean isolated : List.of(false, true)) {
+            for (var tag : List.of("<marker></marker>", "<span><marker></marker></span>",
+                    "<a href='https://example.org'><marker></marker></a>", "<img>", "<table></table>")) {
+                var blocks = render(custom, "<ul><li>" + tag + " <b>two</b></li></ul>", isolated);
+                assertEquals(2, blocks.size(), tag);
+                assertEquals("one two", TextUtils.getText(blocks.get(1)), tag);
+            }
         }
     }
 
