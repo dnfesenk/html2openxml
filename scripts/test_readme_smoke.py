@@ -1,13 +1,17 @@
-from io import BytesIO
+from io import BytesIO, StringIO
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 from readme_smoke import (build_paths, check_bytecode, check_docx, check_installation,
-                          check_java, fenced_blocks, release_version, usage_source)
+                          check_java, expected_java, fenced_blocks, main, release_version,
+                          runtime_jars, usage_source)
 
 
 CHANGELOG = """## 2.11.0 — Unreleased
@@ -184,6 +188,75 @@ class ArtifactTest(unittest.TestCase):
             build_paths(root, pom, "lib", "1")
 
 
+class RuntimeJarsTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        root = Path(work.name).resolve()
+        self.jar = root / "library.jar"
+        self.jar.write_bytes(archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
+        self.dependency = root / "dependency.jar"
+        self.classpath = root / "runtime-classpath.txt"
+        self.classpath.write_text(str(self.dependency), encoding="utf-8")
+
+    def test_reject_java_17_dependency(self):
+        self.dependency.write_bytes(archive({"B.class": bytes.fromhex("cafebabe0000003d")}).getvalue())
+        with self.assertRaisesRegex(RuntimeError, r"dependency\.jar: B\.class .*major=61"):
+            runtime_jars(self.jar, self.classpath)
+
+    def test_ignore_blank_and_trailing_entries(self):
+        self.dependency.write_bytes(archive({}).getvalue())
+        root = self.dependency.parent
+        path = root / ".." / root.name / self.dependency.name
+        entries = ["", " \t", f" {path} \t", ""]
+        self.classpath.write_text(os.pathsep.join(entries), encoding="utf-8")
+        self.assertEqual([self.jar, self.dependency], runtime_jars(self.jar, self.classpath))
+
+    def test_missing_classpath(self):
+        self.classpath.unlink()
+        with self.assertRaisesRegex(RuntimeError, r"Generate the runtime classpath at .*runtime-classpath\.txt"):
+            runtime_jars(self.jar, self.classpath)
+
+    def test_empty_library(self):
+        self.jar.write_bytes(archive({}).getvalue())
+        with self.assertRaisesRegex(RuntimeError, r"No base classes in .*library\.jar"):
+            runtime_jars(self.jar, self.classpath)
+
+    def test_missing_dependency(self):
+        with self.assertRaisesRegex(RuntimeError, r"Missing JAR: .*dependency\.jar"):
+            runtime_jars(self.jar, self.classpath)
+
+    def test_directory_dependency(self):
+        self.dependency.mkdir()
+        with self.assertRaisesRegex(RuntimeError, r"Not a JAR file: .*dependency\.jar"):
+            runtime_jars(self.jar, self.classpath)
+
+    def test_corrupt_dependency(self):
+        self.dependency.write_bytes(b"not a zip")
+        with self.assertRaisesRegex(RuntimeError, r"Invalid JAR: .*dependency\.jar"):
+            runtime_jars(self.jar, self.classpath)
+
+    def test_damaged_deflate_data(self):
+        with zipfile.ZipFile(self.dependency, "w", zipfile.ZIP_DEFLATED) as jar:
+            jar.writestr("B.class", bytes.fromhex("cafebabe00000037"))
+        data = bytearray(self.dependency.read_bytes())
+        # The entry has no extra fields. Set the first DEFLATE block type to reserved.
+        data[data.index(b"B.class") + len(b"B.class")] |= 0b110
+        self.dependency.write_bytes(data)
+        with self.assertRaisesRegex(RuntimeError, r"Invalid JAR: .*dependency\.jar") as caught:
+            runtime_jars(self.jar, self.classpath)
+        self.assertIsInstance(caught.exception.__cause__, zlib.error)
+
+    def test_unsupported_compression(self):
+        data = bytearray(archive({"B.class": b""}).getvalue())
+        # Set an unknown compression method in the local header and central directory.
+        data[8] = data[data.index(b"PK\x01\x02") + 10] = 255
+        self.dependency.write_bytes(data)
+        with self.assertRaisesRegex(RuntimeError, r"Invalid JAR: .*dependency\.jar") as caught:
+            runtime_jars(self.jar, self.classpath)
+        self.assertIsInstance(caught.exception.__cause__, NotImplementedError)
+
+
 class ReleaseTest(unittest.TestCase):
     def test_maintenance_branch(self):
         log = "## 3.0.0 — 2025-01-01\n## 2.3.1 — 2025-02-01\n## 2.3.0 — 2024-12-01"
@@ -219,15 +292,126 @@ class UsageTest(unittest.TestCase):
 
 
 class JavaVersionTest(unittest.TestCase):
-    @patch.dict("os.environ", EXPECTED_JAVA="11")
+    def setUp(self):
+        stdout = patch("sys.stdout", new_callable=StringIO)
+        self.stdout = stdout.start()
+        self.addCleanup(stdout.stop)
+
+    def test_expected_java(self):
+        for env, expected in (({}, ""), ({"EXPECTED_JAVA": "  "}, ""), ({"EXPECTED_JAVA": " 11\t"}, "11")):
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                self.assertEqual(expected, expected_java())
+
+    @patch("readme_smoke.subprocess.run")
+    def test_unset_or_blank_expected_java_warns(self, run):
+        for tool, banner, detected in (
+            ("java", 'openjdk version "17.0.12"', "17"),
+            ("javac", "javac 11.0.24", "11"),
+            ("java", "unknown", "unrecognized"),
+        ):
+            run.return_value.stdout = banner
+            with self.subTest(banner=banner), patch("sys.stderr", new_callable=StringIO) as warnings:
+                check_java(tool, "")
+                self.assertIn("EXPECTED_JAVA unset or blank", warnings.getvalue())
+                self.assertIn(f"Version not verified for {tool} (detected: {detected})", warnings.getvalue())
+
+    @patch("readme_smoke.subprocess.run")
+    def test_matching_java_flushes_banner_without_warning(self, run):
+        run.return_value.stdout = 'openjdk version "11.0.24"'
+        with patch("sys.stderr", new_callable=StringIO) as warnings, patch.object(self.stdout, "flush") as flush:
+            check_java("java", "11")
+            flush.assert_called_once_with()
+        self.assertEqual("", warnings.getvalue())
+
+    @patch("readme_smoke.subprocess.run")
+    @patch("readme_smoke.runtime_jars")
+    def test_invalid_expected_java_fails_before_jar_or_tool_checks(self, jars, run):
+        for value in ("11.0.24", "8", "9", "10"):
+            with self.subTest(value=value), patch.dict(os.environ, EXPECTED_JAVA=value):
+                with self.assertRaisesRegex(RuntimeError, "EXPECTED_JAVA must be a major version of 11 or later"):
+                    main()
+        jars.assert_not_called()
+        run.assert_not_called()
+
+    @patch("readme_smoke.subprocess.run")
+    def test_tool_startup_errors(self, run):
+        message = "Cannot run javac.*launch failed.*full JDK"
+        for error in (FileNotFoundError, NotADirectoryError, PermissionError):
+            run.side_effect = error("launch failed")
+            with self.subTest(error=error), self.assertRaisesRegex(RuntimeError, message):
+                check_java("javac", "11")
+        run.side_effect = subprocess.TimeoutExpired(["javac", "-version"], 30)
+        with self.assertRaisesRegex(RuntimeError, "javac -version timed out after 30 seconds"):
+            check_java("javac", "11")
+        run.side_effect = subprocess.CalledProcessError(1, ["java", "-version"], output="JVM startup failed\n")
+        with self.assertRaisesRegex(RuntimeError, "java -version failed.*exit 1.*JVM startup failed"):
+            check_java("java", "11")
+
+    @patch("readme_smoke.check_docx")
+    @patch("readme_smoke.subprocess.run")
+    def test_pass_line_and_both_version_checks(self, run, docx):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            readme = README + "```java\npublic class Main {}\n```\n"
+            (root / "README.md").write_text(readme, encoding="utf-8")
+            (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+            (root / "pom.xml").write_text(
+                "<project><groupId>example</groupId><artifactId>lib</artifactId>"
+                "<version>2.10.0</version></project>", encoding="utf-8")
+            target = root / "target"
+            target.mkdir()
+            dependency = target / "dependency.jar"
+            dependency.write_bytes(archive({}).getvalue())
+            (target / "runtime-classpath.txt").write_text(str(dependency), encoding="utf-8")
+            library = target / "lib-2.10.0.jar"
+            library.write_bytes(archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
+            script = str(root / "scripts/readme_smoke.py")
+            for env, unchecked in (({}, True), ({"EXPECTED_JAVA": " "}, True), ({"EXPECTED_JAVA": " 11 "}, False)):
+                run.reset_mock()
+                docx.reset_mock()
+                run.side_effect = [subprocess.CompletedProcess([], 0, 'openjdk version "11"'),
+                                   subprocess.CompletedProcess([], 0, "javac 11"), None, None]
+                with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                    with patch("readme_smoke.__file__", script), patch("sys.stderr", StringIO()) as warnings:
+                        main()
+                    self.assertEqual(2 if unchecked else 0, warnings.getvalue().count("WARNING"))
+                    docx.assert_called_once()
+                    commands = [call.args[0] for call in run.call_args_list]
+                    self.assertEqual([["java", "-version"], ["javac", "-version"]], commands[:2])
+                    compile_cmd, run_cmd = commands[2:]
+                    for command in (compile_cmd, run_cmd):
+                        classpath = command[command.index("-cp") + 1].split(os.pathsep)
+                        self.assertEqual([str(library), str(dependency)], classpath[-2:])
+                    summary = self.stdout.getvalue().splitlines()[-1]
+                    self.assertTrue(summary.startswith("PASS:"))
+                    self.assertEqual(unchecked, "(Java version unchecked)" in summary)
+
+    @patch("readme_smoke.subprocess.run")
+    def test_legacy_java(self, run):
+        for tool, banner in (("java", 'java version "1.8.0_411"'), ("javac", "javac 1.8.0_411")):
+            run.return_value.stdout = banner
+            for expected in ("", "11"):
+                with self.subTest(tool=tool, expected=expected):
+                    with self.assertRaisesRegex(RuntimeError, rf"Legacy Java 1\.8 detected for {tool}\. Java 11"):
+                        check_java(tool, expected)
+
+    @patch("readme_smoke.subprocess.run")
+    def test_java_9_and_10_are_too_old(self, run):
+        for tool, banner, version in (("java", 'openjdk version "9"', "9"), ("javac", "javac 10.0.2", "10")):
+            run.return_value.stdout = banner
+            for expected in ("", version):
+                with self.subTest(tool=tool, expected=expected):
+                    with self.assertRaisesRegex(RuntimeError, f"Java {version}.*{tool}.*Java 11"):
+                        check_java(tool, expected)
+
     @patch("readme_smoke.subprocess.run")
     def test_runtime_and_compiler(self, run):
         for tool, banner in (("java", 'openjdk version "11.0.24"'), ("javac", "javac 11.0.24")):
             run.return_value.stdout = banner
-            check_java(tool)
+            check_java(tool, "11")
             run.assert_called_with([tool, "-version"], check=True, timeout=30, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            for bad in (banner.replace("11", "17"), "unknown"):
+            for bad, detected in ((banner.replace("11", "17"), "17"), ("unknown", "unrecognized")):
                 run.return_value.stdout = bad
-                with self.assertRaisesRegex(RuntimeError, f"Expected Java 11 for {tool}"):
-                    check_java(tool)
+                with self.assertRaisesRegex(RuntimeError, f"Expected Java 11 for {tool}, detected {detected}"):
+                    check_java(tool, "11")
