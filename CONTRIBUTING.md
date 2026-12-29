@@ -22,6 +22,8 @@ tests alone, run `mvn clean test` on JDK 17 or later.
 
 If `JAVA_HOME` is unset, the script uses `java` and `javac` from `PATH`. Set `EXPECTED_JAVA`
 to the intended major version (for example, `11`) to confirm that both tools report it.
+If `EXPECTED_JAVA` is unset or blank, the script warns for each tool and marks the version
+as unchecked on the `PASS` line. It still rejects Java versions below 11, including legacy `1.8` output.
 
 ### POSIX shell
 

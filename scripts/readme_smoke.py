@@ -173,13 +173,18 @@ def check_bytecode(jar, require_classes=False):
 def runtime_jars(jar, classpath_file):
     if not classpath_file.is_file():
         raise RuntimeError(f"Generate the runtime classpath at {classpath_file}")
-    entries = classpath_file.read_text(encoding="utf-8").strip().split(os.pathsep)
+    entries = classpath_file.read_text(encoding="utf-8").split(os.pathsep)
     jars = [jar]
-    jars.extend(Path(item).resolve() for item in entries if item.strip())
+    jars.extend(Path(item.strip()).resolve() for item in entries if item.strip())
     for path in jars:
         if not path.is_file():
+            if path.exists():
+                raise RuntimeError(f"Not a JAR file: {path}")
             raise RuntimeError(f"Missing JAR: {path}")
-        check_bytecode(path, require_classes=path == jar)
+        try:
+            check_bytecode(path, require_classes=path == jar)
+        except zipfile.BadZipFile as error:
+            raise RuntimeError(f"Invalid JAR: {path} ({error})") from error
     return jars
 
 
@@ -203,17 +208,25 @@ def check_docx(path):
 
 
 def check_java(tool):
+    """Reject unsupported versions and return whether the expected major was verified."""
     result = subprocess.run([tool, "-version"], check=True, timeout=30, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    print(result.stdout.strip())
+    print(result.stdout.strip(), flush=True)
     expected = os.environ.get("EXPECTED_JAVA", "").strip()
+    if expected and not re.fullmatch(r"[1-9][0-9]*", expected):
+        raise RuntimeError(f"EXPECTED_JAVA must be a major version such as 11, got {expected!r}")
     match = re.search(r'(?:version "|javac )(1\.\d+|\d+)', result.stdout)
-    if match and match[1].startswith("1."):
-        raise RuntimeError(f"Legacy Java {match[1]} detected for {tool}. Java 11 or later is required")
-    if expected and (not match or match[1] != expected):
-        raise RuntimeError(f"Expected Java {expected} for {tool}")
+    detected = match[1] if match else "unrecognized"
+    if detected.startswith("1."):
+        raise RuntimeError(f"Legacy Java {detected} detected for {tool}. Java 11 or later is required")
+    if match and int(detected) < 11:
+        raise RuntimeError(f"Java {detected} detected for {tool}. Java 11 or later is required")
+    if expected and detected != expected:
+        raise RuntimeError(f"Expected Java {expected} for {tool}, detected {detected}")
     if not expected:
-        print(f"WARNING: EXPECTED_JAVA not set. Version not verified for {tool}", file=sys.stderr)
+        print(f"WARNING: EXPECTED_JAVA unset or blank. Version not verified for {tool} "
+              f"(detected: {detected})", file=sys.stderr)
+    return bool(expected)
 
 
 def usage_source(readme):
@@ -258,8 +271,8 @@ def main():
     java = str(Path(java_home) / "bin" / "java") if java_home else "java"
     javac = str(Path(java_home) / "bin" / "javac") if java_home else "javac"
     classpath = os.pathsep.join(map(str, jars))
-    check_java(java)
-    check_java(javac)
+    java_checked = check_java(java)
+    javac_checked = check_java(javac)
     with tempfile.TemporaryDirectory(prefix="html2openxml-readme-") as work:
         work_dir = Path(work)
         source = work_dir / "Main.java"
@@ -275,7 +288,9 @@ def main():
             if output.is_file():
                 shutil.copyfile(output, jar.parent / "failed-readme-output.docx")
             raise
-    print("PASS: installation coordinates and changelog, bytecode <= 55, Java 11 compilation and DOCX content")
+    note = "" if java_checked and javac_checked else " (Java version unchecked)"
+    print("PASS: installation coordinates and changelog, bytecode <= 55, "
+          f"Java 11 compilation and DOCX content{note}")
 
 
 if __name__ == "__main__":
