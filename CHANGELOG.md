@@ -6,9 +6,8 @@
 
 - Custom handlers that query the document with XPath now preserve hyperlink boundaries,
   list numbering and spaces after inline content when docx4j rebuilds the document tree.
-- List items preserve the space between text in a paragraph added by a custom handler
-  and the inline text that follows it. Trailing indentation in the HTML leaves the
-  paragraph's alignment unchanged and does not create a whitespace-only hyperlink.
+- List items that start with a custom tag preserve the space between text written
+  by its handler and the inline text that follows it.
 
 ## 2.3.0 — 2026-11-25
 
