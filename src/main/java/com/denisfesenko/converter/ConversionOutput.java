@@ -55,10 +55,14 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
     }
 
     P lastParagraph() {
-        int count = blockCount();
-        if (count == 0) return null;
-        Object last = getContent().get(count - 1);
-        return last instanceof P ? (P) last : null;
+        var content = getContent();
+        return paragraphAt(content, content.size() - 1);
+    }
+
+    private static P paragraphAt(List<Object> content, int index) {
+        if (index < 0 || index >= content.size()) return null;
+        Object block = content.get(index);
+        return block instanceof P ? (P) block : null;
     }
 
     private Object tree() {
@@ -69,10 +73,15 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
 
     /** A handler can replace a paragraph in place, or XPath can rebuild the entire JAXB tree. */
     final class ParagraphPosition {
-        private final P paragraph = lastParagraph();
-        private final Object originalTree = tree();
         final int blocks = blockCount();
+        private final P paragraph = blocks == 0 ? null : lastParagraph();
+        private final Object originalTree = tree();
         final int inlines = paragraph == null ? 0 : paragraph.getContent().size();
+
+        /** Resolve the original position even after XPath rebuilt the tree or a table was appended. */
+        P live() {
+            return paragraph == null ? null : paragraphAt(getContent(), blocks - 1);
+        }
 
         boolean matches(P current) {
             if (current == paragraph) return true;

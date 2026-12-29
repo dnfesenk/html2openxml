@@ -232,10 +232,15 @@ public class HtmlToOpenXMLConverter {
                 }
             }
 
+            private void clearPendingListItem() {
+                pendingListItem = null;
+                pendingListParagraph = null;
+            }
+
             private P emptyListParagraph(Node node) {
                 if (pendingListItem == null || node.parentNode() != pendingListItem) return null;
-                P current = output.lastParagraph();
-                if (current == null || !pendingListParagraph.matches(current) || !current.getContent().isEmpty()
+                P current = pendingListParagraph.live();
+                if (current == null || !current.getContent().isEmpty()
                         || current.getPPr() == null || current.getPPr().getNumPr() == null) return null;
                 return current;
             }
@@ -261,15 +266,14 @@ public class HtmlToOpenXMLConverter {
                     if (heading && isEmptyHeading((Element) node)) {
                         return FilterResult.SKIP_ENTIRELY;
                     }
-                    if (emptyItem != null && (heading
+                    if (emptyItem != null && emptyItem == output.lastParagraph() && (heading
                             || ("p".equals(node.nodeName()) && tagHandler.getClass() == ParagraphHandler.class))) {
                         invoke(node, tagHandler);
                         var paragraph = output.lastParagraph();
                         if (paragraph.getPPr() == null) paragraph.setPPr(RunUtils.getObjectFactory().createPPr());
                         paragraph.getPPr().setNumPr(emptyItem.getPPr().getNumPr());
                         output.getContent().remove(emptyItem);
-                        pendingListItem = null;
-                        pendingListParagraph = null;
+                        clearPendingListItem();
                         paragraphEnded = false;
                         lastInlineBlock = node;
                         return FilterResult.CONTINUE;
@@ -346,6 +350,11 @@ public class HtmlToOpenXMLConverter {
                         P paragraph = output.lastParagraph();
                         if (paragraph != null && !before.matches(paragraph)) {
                             indentListContinuation(node, paragraph);
+                            // Subsequent whitespace can separate the handler's text from inline content.
+                            if (emptyItem != null && customTags.contains(node.nodeName())
+                                    && !paragraph.getContent().isEmpty()) {
+                                clearPendingListItem();
+                            }
                         }
                     }
                 }
@@ -377,10 +386,7 @@ public class HtmlToOpenXMLConverter {
                 activeTags.remove(node);
                 if (isBuiltInListItem(node)) {
                     paragraphEnded = true;
-                    if (node == pendingListItem) {
-                        pendingListItem = null;
-                        pendingListParagraph = null;
-                    }
+                    if (node == pendingListItem) clearPendingListItem();
                 }
                 if (node.nodeName().equals("p") || node == lastInlineBlock) paragraphEnded = true;
                 return FilterResult.CONTINUE;

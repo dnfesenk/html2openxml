@@ -148,9 +148,10 @@ class IsolatedHandlerTest {
             } else {
                 custom.renderBlocks("<marker></marker>", target);
             }
+            width(RunUtils.getCurrentParagraph(target).getPPr().getSectPr(), 6000);
             converter.convert("<table><tr><td>cell</td></tr></table>", target);
             var table = (Tbl) target.getMainDocumentPart().getContent().get(1);
-            assertEquals(BigInteger.valueOf(4000), table.getTblGrid().getGridCol().get(0).getW());
+            assertEquals(BigInteger.valueOf(6000), table.getTblGrid().getGridCol().get(0).getW());
         }
     }
 
@@ -232,6 +233,10 @@ class IsolatedHandlerTest {
             var blocks = render(custom, "<hr><div style='text-align:center'><img src='unsupported'></div>", isolated);
             assertEquals(1, blocks.size());
             assertNull(((P) blocks.get(0)).getPPr());
+
+            var afterParagraph = render(custom, "<p>a</p><img src='unsupported'>", isolated);
+            assertEquals(1, afterParagraph.size());
+            assertEquals("a", TextUtils.getText(afterParagraph.get(0)));
         }
     }
 
@@ -267,6 +272,31 @@ class IsolatedHandlerTest {
                     if ("h2".equals(tag)) assertEquals("Heading2", paragraph.getPPr().getPStyle().getVal());
                 }
             }
+        }
+    }
+
+    @Test
+    void headingAfterATableAndXPathDoesNotTakeTheListMarker() throws Exception {
+        var custom = withMarker(IsolatedHandlerTest::queryParagraphs);
+        String html = "<ol><li><table><tr><td>cell</td></tr></table>"
+                + "<marker></marker>\n  <h2>Heading</h2></li></ol>";
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, html, isolated);
+            assertEquals(3, blocks.size());
+            assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            assertInstanceOf(Tbl.class, XmlUtils.unwrap(blocks.get(1)));
+            assertEquals("Heading", TextUtils.getText(blocks.get(2)));
+            assertNull(((P) blocks.get(2)).getPPr().getNumPr());
+        }
+    }
+
+    @Test
+    void whitespaceAfterACustomListParagraphSeparatesInlineText() throws Exception {
+        var custom = withMarker(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one"));
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ul><li><marker></marker> <b>two</b></li></ul>", isolated);
+            assertEquals(2, blocks.size());
+            assertEquals("one two", TextUtils.getText(blocks.get(1)));
         }
     }
 
@@ -362,6 +392,13 @@ class IsolatedHandlerTest {
         var custom = withMarker(pkg -> { throw failure; });
         assertSame(failure, assertThrows(IllegalArgumentException.class,
                 () -> custom.renderBlocks("<marker></marker>", new WordprocessingMLPackage())));
+    }
+
+    @Test
+    void appendingWithANoOpHandlerStillRequiresAMainPart() {
+        var custom = withMarker(pkg -> {});
+        assertThrows(NullPointerException.class,
+                () -> custom.convert("<marker></marker>", new WordprocessingMLPackage()));
     }
 
     @Test
