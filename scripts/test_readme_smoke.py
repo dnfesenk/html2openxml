@@ -1,13 +1,14 @@
 from io import BytesIO
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
 
 from readme_smoke import (build_paths, check_bytecode, check_docx, check_installation,
-                          check_java, fenced_blocks, release_version, usage_source)
+                          check_java, fenced_blocks, main, release_version, usage_source)
 
 
 CHANGELOG = """## 2.11.0 — Unreleased
@@ -51,6 +52,19 @@ class InstallationTest(unittest.TestCase):
         for tag in ("v2.9.0", "2.10.0", "v2.010.0", "v2.10.0-rc1"):
             with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Release tag"):
                 self.check(release_tag=tag)
+
+    def test_main_checks_release_tag_and_date_from_environment(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "README.md").write_text(README + "```java\npublic class Main {}\n```", encoding="utf-8")
+            (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+            (root / "pom.xml").write_text("<project><groupId>example</groupId><artifactId>lib</artifactId>"
+                                          "<version>2.10.0</version></project>", encoding="utf-8")
+            with patch("readme_smoke.__file__", root / "scripts" / "readme_smoke.py"):
+                for tag, date, error in (("v2.9.0", "2026-02-01", "Release tag"),
+                                         ("v2.10.0", "2026-01-31", "UTC tag date")):
+                    with self.subTest(tag=tag), patch.dict("os.environ", RELEASE_TAG=tag, RELEASE_TAG_DATE=date):
+                        self.assertRaisesRegex(RuntimeError, error, main)
 
     def test_snapshot_cannot_be_tagged(self):
         self.check(version="2.11.0-SNAPSHOT", release_tag="")
@@ -209,6 +223,22 @@ class ArtifactTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_tag_date_is_for_the_selected_release_only(self):
+        self.assertEqual("2.9.0", release_version(CHANGELOG, "2.9.0", "2026-01-01"))
+        for date in ("2025-12-31", "2026-01-02"):
+            with self.subTest(date=date), self.assertRaisesRegex(RuntimeError, "UTC tag date"):
+                release_version(CHANGELOG, "2.9.0", date)
+
+    def test_missing_major_cannot_fall_back_to_an_older_major(self):
+        log = "## 3.0.0 — 2025-04-01\n## 1.5.0 — 2025-01-01"
+        with self.assertRaisesRegex(RuntimeError, r"must follow dated release 3\.0\.0"):
+            release_version(log, "2.0.0-SNAPSHOT")
+
+    def test_new_minor_on_current_major_must_follow_latest_release(self):
+        log = "## 2.5.0 — 2025-04-01\n## 2.3.1 — 2025-01-01"
+        with self.assertRaisesRegex(RuntimeError, r"must follow dated release 2\.5\.0"):
+            release_version(log, "2.4.0-SNAPSHOT")
+
     def test_new_minor_on_older_major(self):
         log = ("## 3.0.0 — 2025-04-01\n## 2.5.0 — 2025-03-01\n"
                "## 2.3.1 — 2025-02-01\n## 2.3.0 — 2025-01-01")

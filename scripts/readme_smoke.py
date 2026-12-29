@@ -67,7 +67,7 @@ def fenced_blocks(readme, heading):
     return result
 
 
-def release_version(changelog, version):
+def release_version(changelog, version, tag_date=None):
     pattern = (r"(?:\[v?(\d+\.\d+\.\d+)\]|v?(\d+\.\d+\.\d+))"
                r" +[—-] +(Unreleased|\d{4}-\d{2}-\d{2})")
     releases = []
@@ -95,6 +95,8 @@ def release_version(changelog, version):
             raise RuntimeError(f"Invalid changelog date {date}") from error
         if tagged > today:
             raise RuntimeError(f"Future changelog date {date}")
+        if label == version and tag_date is not None and date != tag_date:
+            raise RuntimeError(f"Changelog date {date} for {version} must match UTC tag date {tag_date}")
         releases.append(number)
     if not releases:
         raise RuntimeError("CHANGELOG.md needs a dated release heading")
@@ -104,24 +106,25 @@ def release_version(changelog, version):
         raise RuntimeError(f"Expected POM version X.Y.Z or X.Y.Z-SNAPSHOT, got {version}")
     current = tuple(map(int, pom[1].split(".")))
     # A maintenance branch can contain changelog entries from newer release lines.
-    latest = next((v for v in releases if v[:2] == current[:2]), None)
-    if latest is None:
-        # A new minor can still follow an earlier release of the same major.
-        latest = next((v for v in releases if v[0] == current[0] and v < current), releases[0])
+    latest = next((v for v in releases if v[:2] == current[:2]), releases[0])
+    if latest[0] > current[0]:
+        # Only an older major can start a new minor below the latest dated release.
+        latest = next((v for v in releases if v[0] == current[0] and v < current), latest)
+    release = ".".join(map(str, latest))
     if pom[2]:
         if current <= latest:
-            raise RuntimeError(f"Snapshot {version} must follow the last release in its line")
+            raise RuntimeError(f"Snapshot {version} must follow dated release {release}")
     elif current != latest:
         raise RuntimeError(f"Expected POM version {version} to match a dated release")
-    return ".".join(map(str, latest))
+    return release
 
 
-def check_installation(readme, changelog, group, artifact, version, release_tag=None):
+def check_installation(readme, changelog, group, artifact, version, release_tag=None, tag_date=None):
     examples = fenced_blocks(readme, "Installation")
     if sorted(lang for lang, _ in examples) != ["groovy", "kotlin", "xml"]:
         raise RuntimeError("Expected exactly one xml, groovy and kotlin installation example")
     examples = dict(examples)
-    release = release_version(changelog, version)
+    release = release_version(changelog, version, tag_date)
     if release_tag and (release_tag != f"v{release}" or version != release):
         raise RuntimeError(f"Release tag {release_tag!r} must match POM version {version} "
                            f"and dated changelog release {release}")
@@ -237,7 +240,8 @@ def main():
         coordinates.append(value)
     group, artifact, version = coordinates
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
-    check_installation(readme, changelog, group, artifact, version, os.environ.get("RELEASE_TAG"))
+    check_installation(readme, changelog, group, artifact, version,
+                       release_tag=os.environ.get("RELEASE_TAG"), tag_date=os.environ.get("RELEASE_TAG_DATE"))
 
     jar, classpath_file = build_paths(root, pom, artifact, version)
     if not classpath_file.is_file():

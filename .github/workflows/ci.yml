@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', '[0-9]*']
   pull_request:
   workflow_dispatch:
 
@@ -38,9 +38,9 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Test README checks
+      - name: Test README and release checks
         if: matrix.runtime == '17'
-        run: python3 -m unittest discover -s scripts -p 'test_readme_smoke.py'
+        run: python3 -m unittest discover -s scripts
 
       - name: Set up build JDK
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -62,10 +62,17 @@ jobs:
           distribution: temurin
           java-version: '11'
 
+      - name: Read the annotated tag's UTC date
+        if: github.ref_type == 'tag'
+        run: |
+          tag_date=$(TZ=UTC git for-each-ref --format='%(taggerdate:format-local:%Y-%m-%d)' "$GITHUB_REF")
+          : "${tag_date:?Release tags must be annotated}"
+          echo "RELEASE_TAG_DATE=$tag_date" >> "$GITHUB_ENV"
+
       - name: Compile README with --release 11 and run on Java ${{ matrix.runtime }}
         env:
           EXPECTED_JAVA: ${{ matrix.runtime }}
-          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: python3 scripts/readme_smoke.py
 
       - name: Upload test reports on failure
