@@ -7,9 +7,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 
 def markdown_blocks(text):
@@ -67,7 +69,7 @@ def fenced_blocks(readme, heading):
     return result
 
 
-def release_version(changelog, version):
+def release_version(changelog, version, tag_date=None):
     pattern = (r"(?:\[v?(\d+\.\d+\.\d+)\]|v?(\d+\.\d+\.\d+))"
                r" +[—-] +(Unreleased|\d{4}-\d{2}-\d{2})")
     releases = []
@@ -95,6 +97,8 @@ def release_version(changelog, version):
             raise RuntimeError(f"Invalid changelog date {date}") from error
         if tagged > today:
             raise RuntimeError(f"Future changelog date {date}")
+        if label == version and tag_date is not None and date != tag_date:
+            raise RuntimeError(f"Changelog date {date} for {version} must match UTC tag date {tag_date}")
         releases.append(number)
     if not releases:
         raise RuntimeError("CHANGELOG.md needs a dated release heading")
@@ -105,20 +109,34 @@ def release_version(changelog, version):
     current = tuple(map(int, pom[1].split(".")))
     # A maintenance branch can contain changelog entries from newer release lines.
     latest = next((v for v in releases if v[:2] == current[:2]), releases[0])
+    if latest[0] > current[0]:
+        # Only an older major can start a new minor below the latest dated release.
+        latest = next((v for v in releases if v[0] == current[0] and v < current), latest)
+    release = ".".join(map(str, latest))
     if pom[2]:
         if current <= latest:
-            raise RuntimeError(f"Snapshot {version} must follow the last release in its line")
+            raise RuntimeError(f"Snapshot {version} must follow dated release {release}")
     elif current != latest:
         raise RuntimeError(f"Expected POM version {version} to match a dated release")
-    return ".".join(map(str, latest))
+    return release
 
 
-def check_installation(readme, changelog, group, artifact, version):
+def check_installation(readme, changelog, group, artifact, version, release_tag=None, tag_date=None):
+    if bool(release_tag) != bool(tag_date):
+        raise RuntimeError("Set RELEASE_TAG and RELEASE_TAG_DATE together or leave both unset")
+    if release_tag and version.endswith("-SNAPSHOT"):
+        raise RuntimeError(f"Release tag {release_tag!r} cannot target snapshot {version}. "
+                           "Set the POM to a release version first.")
+    if release_tag and release_tag != f"v{version}":
+        raise RuntimeError(f"Release tag {release_tag!r} must be 'v' followed by the POM version ({version})")
+    release = release_version(changelog, version, tag_date or None)
+    if release_tag and version != release:
+        raise RuntimeError(f"Release tag {release_tag!r} must match dated changelog release {release}")
+
     examples = fenced_blocks(readme, "Installation")
     if sorted(lang for lang, _ in examples) != ["groovy", "kotlin", "xml"]:
         raise RuntimeError("Expected exactly one xml, groovy and kotlin installation example")
     examples = dict(examples)
-    release = release_version(changelog, version)
     try:
         xml = ET.fromstring(examples["xml"].strip())
     except ET.ParseError as error:
@@ -169,6 +187,24 @@ def check_bytecode(jar, require_classes=False):
         raise RuntimeError(f"No base classes in {jar}")
 
 
+def runtime_jars(jar, classpath_file):
+    if not classpath_file.is_file():
+        raise RuntimeError(f"Generate the runtime classpath at {classpath_file}")
+    entries = classpath_file.read_text(encoding="utf-8").split(os.pathsep)
+    jars = [jar]
+    jars.extend(Path(item.strip()).resolve() for item in entries if item.strip())
+    for path in jars:
+        if not path.is_file():
+            if path.exists():
+                raise RuntimeError(f"Not a JAR file: {path}")
+            raise RuntimeError(f"Missing JAR: {path}")
+        try:
+            check_bytecode(path, require_classes=path == jar)
+        except (zipfile.BadZipFile, zlib.error, NotImplementedError) as error:
+            raise RuntimeError(f"Invalid JAR: {path} ({error})") from error
+    return jars
+
+
 def check_docx(path):
     if isinstance(path, Path) and not path.is_file():
         raise RuntimeError(f"README example did not create {path}")
@@ -188,14 +224,37 @@ def check_docx(path):
         raise RuntimeError(f"Unexpected DOCX text: {text!r}")
 
 
-def check_java(tool):
-    result = subprocess.run([tool, "-version"], check=True, timeout=30, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    print(result.stdout.strip())
-    expected = os.environ.get("EXPECTED_JAVA")
-    match = re.search(r'(?:version "|javac )(\d+)', result.stdout)
-    if expected and (not match or match[1] != expected):
-        raise RuntimeError(f"Expected Java {expected} for {tool}")
+def expected_java():
+    expected = os.environ.get("EXPECTED_JAVA", "").strip()
+    if expected and (not re.fullmatch(r"[1-9][0-9]*", expected) or int(expected) < 11):
+        raise RuntimeError(f"EXPECTED_JAVA must be a major version of 11 or later, got {expected!r}")
+    return expected
+
+
+def check_java(tool, expected):
+    try:
+        result = subprocess.run([tool, "-version"], check=True, timeout=30, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as error:
+        raise RuntimeError(f"Cannot run {tool}: {error}. "
+                           "A full JDK is required. Check JAVA_HOME and PATH.") from error
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"{tool} -version timed out after {error.timeout} seconds. "
+                           "Check your JDK.") from error
+    except subprocess.CalledProcessError as error:
+        output = (error.stdout or "").strip()
+        raise RuntimeError(f"{tool} -version failed (exit {error.returncode}): {output}") from error
+    print(result.stdout.strip(), flush=True)
+    match = re.search(r'(?:version "|javac )(1\.\d+|\d+)', result.stdout)
+    detected = match[1] if match else "unrecognized"
+    if match and int(detected.partition(".")[0]) < 11:
+        prefix = "Legacy " if detected.startswith("1.") else ""
+        raise RuntimeError(f"{prefix}Java {detected} detected for {tool}. Java 11 or later is required")
+    if expected and detected != expected:
+        raise RuntimeError(f"Expected Java {expected} for {tool}, detected {detected}")
+    if not expected:
+        print(f"WARNING: EXPECTED_JAVA unset or blank. Version not verified for {tool} "
+              f"(detected: {detected})", file=sys.stderr)
 
 
 def usage_source(readme):
@@ -219,6 +278,7 @@ def build_paths(root, pom, artifact, version):
 
 
 def main():
+    expected = expected_java()
     root = Path(__file__).resolve().parent.parent
     readme = (root / "README.md").read_text(encoding="utf-8")
     example = usage_source(readme)
@@ -231,24 +291,18 @@ def main():
         coordinates.append(value)
     group, artifact, version = coordinates
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
-    check_installation(readme, changelog, group, artifact, version)
+    check_installation(readme, changelog, group, artifact, version,
+                       release_tag=os.environ.get("RELEASE_TAG"), tag_date=os.environ.get("RELEASE_TAG_DATE"))
 
     jar, classpath_file = build_paths(root, pom, artifact, version)
-    if not classpath_file.is_file():
-        raise RuntimeError(f"Generate the runtime classpath at {classpath_file}")
-    entries = classpath_file.read_text(encoding="utf-8").strip().split(os.pathsep)
-    dependencies = [Path(item).resolve() for item in entries if item.strip()]
-    for path in [jar, *dependencies]:
-        if not path.is_file():
-            raise RuntimeError(f"Missing JAR: {path}")
-        check_bytecode(path, require_classes=path == jar)
+    jars = runtime_jars(jar, classpath_file)
 
     java_home = os.environ.get("JAVA_HOME")
     java = str(Path(java_home) / "bin" / "java") if java_home else "java"
     javac = str(Path(java_home) / "bin" / "javac") if java_home else "javac"
-    classpath = os.pathsep.join(map(str, [jar, *dependencies]))
-    check_java(java)
-    check_java(javac)
+    classpath = os.pathsep.join(map(str, jars))
+    check_java(java, expected)
+    check_java(javac, expected)
     with tempfile.TemporaryDirectory(prefix="html2openxml-readme-") as work:
         work_dir = Path(work)
         source = work_dir / "Main.java"
@@ -264,7 +318,9 @@ def main():
             if output.is_file():
                 shutil.copyfile(output, jar.parent / "failed-readme-output.docx")
             raise
-    print("PASS: installation coordinates and changelog, bytecode <= 55, Java 11 compilation and DOCX content")
+    note = "" if expected else " (Java version unchecked)"
+    print("PASS: installation coordinates and changelog, bytecode <= 55, "
+          f"Java 11 compilation and DOCX content{note}")
 
 
 if __name__ == "__main__":
