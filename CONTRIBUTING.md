@@ -74,8 +74,9 @@ The [workflow](.github/workflows/ci.yml) runs on pull requests, pushes to `main`
 and sets `EXPECTED_JAVA` for the smoke check. The Java 17 job runs the Python tests before Maven.
 
 On tag runs, CI requires an annotated `vX.Y.Z` tag. A numeric tag without the `v` also triggers
-CI so it fails the name check. The version must match the POM, all three README dependencies
+CI and fails tag validation. The version must match the POM, all three README dependencies
 and a dated changelog heading. The heading date must match the tagger's timestamp in UTC.
+For local checks, supply `RELEASE_TAG` and `RELEASE_TAG_DATE` together or leave both unset.
 
 | Smoke check runtime | Build JDK | JUnit suite | Python tests |
 | --- | --- | --- | --- |
@@ -119,12 +120,24 @@ The `release` profile in [pom.xml](pom.xml) uses the
 
 ### Before your first release
 
-Configure your GPG signing key and record its full fingerprint. Publish the public key to a
-[keyserver supported by Central](https://central.sonatype.org/publish/requirements/gpg/#distributing-your-public-key).
-For example, replace `FINGERPRINT` with the full fingerprint in
-`gpg --keyserver hkps://keyserver.ubuntu.com --send-keys FINGERPRINT`.
-From an empty keyring, run `gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys FINGERPRINT`
-and confirm that `gpg --fingerprint FINGERPRINT` shows the same fingerprint.
+Configure GPG to sign with the **primary key**. [Central cannot verify signatures made
+with a signing subkey](https://central.sonatype.org/publish/requirements/gpg/#delete-a-sub-key).
+Replace `FINGERPRINT` throughout with the primary key's full uppercase fingerprint without
+spaces. Publish the public key to a
+[supported keyserver](https://central.sonatype.org/publish/requirements/gpg/#distributing-your-public-key)
+with `gpg --keyserver hkps://keyserver.ubuntu.com --send-keys FINGERPRINT`.
+Fetch it into a temporary keyring and confirm the displayed fingerprint matches.
+
+```sh
+(
+  set -e
+  GNUPGHOME=$(mktemp -d)
+  export GNUPGHOME
+  trap 'rm -rf "$GNUPGHOME"' EXIT
+  gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys FINGERPRINT
+  gpg --fingerprint FINGERPRINT
+)
+```
 
 Generate a user token in the Central Portal account settings.
 Export the token username as `CENTRAL_TOKEN_USERNAME` and the token password as
@@ -171,19 +184,57 @@ Stop on any failure. Wait until Maven Central serves the release before merging 
    Keep the authorization header out of logs, command arguments and shell history.
 
    Confirm that Maven created a fresh bundle and skipped the upload. Maven's offline mode
-   (`-o`) skips bundle creation. Extract `target/central-publishing/central-bundle.zip` into
-   an empty directory. For the POM and each JAR (library, sources and Javadoc), run
-   `gpg --status-fd=1 --verify FILE.asc FILE`. Require a valid signature and compare the
-   first fingerprint on each `VALIDSIG` line with the published signing key's full fingerprint.
-3. Push the release branch and wait for all three [CI jobs](#continuous-integration) to pass
-   on the release commit. Use **Run workflow** on that branch if needed. Confirm that
-   `git status --porcelain` is still empty and recheck the UTC date. If the date changed,
-   update the heading and commit it. Repeat the checks and signed dry run for any new commit.
-   Create an annotated tag on the verified commit with `git tag -a vX.Y.Z -m "Release vX.Y.Z"`,
-   push the tag and wait for tag CI to pass. Lightweight tags have no creation timestamp.
-   If a fix requires a new commit, follow [Abandoned tags](#abandoned-tags).
-4. From a clean checkout of that tag with the token variables exported, run
-   `mvn -Prelease deploy` to sign and upload the release. Wait for validation.
+   (`-o`) skips bundle creation. Verify the POM and all three JARs against the primary key.
+
+   ```sh
+   (
+     set -e
+     bundle=$(mktemp -d)
+     trap 'rm -rf "$bundle"' EXIT
+     unzip -q target/central-publishing/central-bundle.zip -d "$bundle"
+     base="$bundle/com/denisfesenko/html2openxml/X.Y.Z/html2openxml-X.Y.Z"
+     for file in "$base.pom" "$base.jar" "$base-sources.jar" "$base-javadoc.jar"; do
+       report=$(gpg --batch --status-fd=1 --verify "$file.asc" "$file")
+       signer=$(printf '%s\n' "$report" | awk '$2 == "VALIDSIG" { print $3 }')
+       if [ "$signer" != FINGERPRINT ]; then
+         echo "Unexpected signer for $file" >&2
+         exit 1
+       fi
+     done
+   )
+   ```
+
+3. Push the release branch. In **Actions → CI → Run workflow**, select that branch and
+   start a manual run. Confirm its full commit SHA matches `git rev-parse HEAD` and wait
+   for all three [CI jobs](#continuous-integration) to pass. Pull request CI tests the
+   [merge commit](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+   and cannot replace this run.
+
+   Confirm that `git status --porcelain` is still empty and `date -u +%Y-%m-%d` matches
+   the changelog heading. If the date changed, update the heading and commit it. For any
+   new commit, repeat steps 1 and 2, then restart step 3 from the push and manual CI run.
+
+   Create the local annotated tag with `git tag -a vX.Y.Z -m "Release vX.Y.Z"`. **Before
+   pushing**, check its type, target commit and UTC date. Substitute the full SHA from the
+   passing manual run for `COMMIT_SHA` and the heading date for `YYYY-MM-DD`.
+
+   ```sh
+   format='%(objecttype) %(*objectname) %(taggerdate:format-local:%Y-%m-%d)'
+   actual=$(TZ=UTC git for-each-ref --format="$format" refs/tags/vX.Y.Z) &&
+     test "$actual" = "tag COMMIT_SHA YYYY-MM-DD" && echo "Tag verified"
+   ```
+
+   Stop unless you see `Tag verified`. You may delete a tag you have **never pushed** with
+   `git tag -d vX.Y.Z` and correct the problem. Once the check passes, push only that tag
+   with `git push --no-follow-tags origin refs/tags/vX.Y.Z` and wait for tag CI to pass.
+   After the tag is pushed, follow [Abandoned tags](#abandoned-tags) if a fix needs a new commit.
+4. From a clean checkout of that tag, recheck the token settings in the upload shell,
+   sign and upload the release, then wait for validation.
+
+   ```sh
+   python3 scripts/check_central.py && mvn -Prelease deploy
+   ```
+
    If validation fails, drop the failed deployment in the Portal and fix the cause.
    If the fix requires a new commit, follow [Abandoned tags](#abandoned-tags).
 5. Because `autoPublish` is disabled, publish manually in the Central Portal after validation.
@@ -197,8 +248,8 @@ Stop on any failure. Wait until Maven Central serves the release before merging 
 
 ### Abandoned tags
 
-Leave the original tag intact. Never move, delete or reuse it, and never create a GitHub
-release for it. Mark it in the release pull request or tracking issue with
-`Abandoned vX.Y.Z`, the reason and the replacement tag. Move the notes to the replacement
-version and include the sentence “vX.Y.Z was tagged but never published.” Remove the abandoned
-version's heading and restart the checklist with the new version and tag.
+Leave the pushed tag `vA.B.C` intact. Never move, delete or reuse it, and never create a
+GitHub release for it. Record `Abandoned vA.B.C`, the reason and the replacement tag
+`vX.Y.Z` in the release pull request or tracking issue. Move the notes to the replacement
+version and include the sentence “vA.B.C was tagged but never published.” Remove the
+abandoned version's heading and restart the checklist with the new version and tag.

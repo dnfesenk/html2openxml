@@ -40,18 +40,29 @@ dependencies {
 
 
 class InstallationTest(unittest.TestCase):
-    def check(self, readme=README, version="2.10.0", changelog=CHANGELOG, release_tag=None):
-        check_installation(readme, changelog, "example", "lib", version, release_tag)
+    def check(self, readme=README, version="2.10.0", changelog=CHANGELOG, release_tag=None, tag_date=None):
+        check_installation(readme, changelog, "example", "lib", version, release_tag, tag_date)
 
     def test_highest_dated_release_and_next_snapshot(self):
         self.check()
         self.check(version="2.11.0-SNAPSHOT")
 
     def test_release_tag_matches_exact_release_version(self):
-        self.check(release_tag="v2.10.0")
+        self.check(release_tag="v2.10.0", tag_date="2026-02-01")
         for tag in ("v2.9.0", "2.10.0", "v2.010.0", "v2.10.0-rc1"):
             with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Release tag"):
-                self.check(release_tag=tag)
+                self.check(release_tag=tag, tag_date="2026-02-01")
+
+    def test_tag_and_date_must_be_supplied_together(self):
+        for tag, date in (("v2.10.0", None), ("v2.10.0", ""), (None, "2026-02-01"), ("", "2026-02-01")):
+            for version in ("2.10.0", "2.11.0-SNAPSHOT"):
+                with self.subTest(tag=tag, date=date, version=version):
+                    with self.assertRaisesRegex(RuntimeError, "RELEASE_TAG and RELEASE_TAG_DATE"):
+                        self.check(version=version, release_tag=tag, tag_date=date)
+
+    def test_wrong_tag_reported_before_wrong_date(self):
+        with self.assertRaisesRegex(RuntimeError, "Release tag"):
+            self.check(release_tag="v2.9.0", tag_date="2026-01-01")
 
     def test_main_checks_release_tag_and_date_from_environment(self):
         with TemporaryDirectory() as directory:
@@ -70,11 +81,12 @@ class InstallationTest(unittest.TestCase):
         self.check(version="2.11.0-SNAPSHOT", release_tag="")
         for tag in ("v2.10.0", "v2.11.0", "v2.11.0-SNAPSHOT"):
             with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Release tag"):
-                self.check(version="2.11.0-SNAPSHOT", release_tag=tag)
+                self.check(version="2.11.0-SNAPSHOT", release_tag=tag, tag_date="2026-02-01")
 
     def test_release_tag_requires_dated_heading(self):
         with self.assertRaisesRegex(RuntimeError, "dated release"):
-            self.check(README.replace("2.10.0", "2.11.0"), version="2.11.0", release_tag="v2.11.0")
+            self.check(README.replace("2.10.0", "2.11.0"), version="2.11.0",
+                       release_tag="v2.11.0", tag_date="2026-03-01")
 
     def test_release_tag_requires_all_three_dependencies(self):
         for prefix, error in (("<version>", "Maven version"),
@@ -82,7 +94,7 @@ class InstallationTest(unittest.TestCase):
                               ('"example:lib:', "kotlin")):
             with self.subTest(prefix=prefix), self.assertRaisesRegex(RuntimeError, error):
                 stale = README.replace(f"{prefix}2.10.0", f"{prefix}2.9.0")
-                self.check(stale, release_tag="v2.10.0")
+                self.check(stale, release_tag="v2.10.0", tag_date="2026-02-01")
 
     def test_reject_invalid_versions(self):
         for version in ("2.10.0-SNAPSHOT", "2.9.0-SNAPSHOT", "2.11.0", "2.11.0-RC1", "2.11"):

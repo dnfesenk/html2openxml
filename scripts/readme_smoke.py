@@ -120,14 +120,18 @@ def release_version(changelog, version, tag_date=None):
 
 
 def check_installation(readme, changelog, group, artifact, version, release_tag=None, tag_date=None):
+    if bool(release_tag) != bool(tag_date):
+        raise RuntimeError("Set RELEASE_TAG and RELEASE_TAG_DATE together or leave both unset")
+    if release_tag and release_tag != f"v{version}":
+        raise RuntimeError(f"Release tag {release_tag!r} must be 'v' followed by the POM version ({version})")
+    release = release_version(changelog, version, tag_date or None)
+    if release_tag and version != release:
+        raise RuntimeError(f"Release tag {release_tag!r} must match dated changelog release {release}")
+
     examples = fenced_blocks(readme, "Installation")
     if sorted(lang for lang, _ in examples) != ["groovy", "kotlin", "xml"]:
         raise RuntimeError("Expected exactly one xml, groovy and kotlin installation example")
     examples = dict(examples)
-    release = release_version(changelog, version, tag_date)
-    if release_tag and (release_tag != f"v{release}" or version != release):
-        raise RuntimeError(f"Release tag {release_tag!r} must match POM version {version} "
-                           f"and dated changelog release {release}")
     try:
         xml = ET.fromstring(examples["xml"].strip())
     except ET.ParseError as error:

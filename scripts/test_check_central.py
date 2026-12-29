@@ -1,5 +1,9 @@
 from io import StringIO
 import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +19,14 @@ SERVER = """<server>
 
 @patch.dict("os.environ", CENTRAL_TOKEN_USERNAME="test-user", CENTRAL_TOKEN_PASSWORD="test-password")
 class CentralTest(unittest.TestCase):
+    def test_command_stops_without_settings(self):
+        script = Path(__file__).with_name("check_central.py")
+        with TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, USERPROFILE=home)
+            result = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("settings.xml", result.stderr)
+
     def test_settings_with_and_without_namespace(self):
         for namespace in ("", ' xmlns="http://maven.apache.org/SETTINGS/1.2.0"'):
             other = SERVER.replace("central", "other")
