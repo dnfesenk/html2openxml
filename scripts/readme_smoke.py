@@ -215,14 +215,16 @@ def expected_java():
     return expected
 
 
-def check_java(tool, expected=None):
-    if expected is None:
-        expected = expected_java()
+def check_java(tool, expected):
     try:
         result = subprocess.run([tool, "-version"], check=True, timeout=30, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    except FileNotFoundError as error:
-        raise RuntimeError(f"Cannot find {tool}. A full JDK is required. Check JAVA_HOME and PATH.") from error
+    except OSError as error:
+        raise RuntimeError(f"Cannot run {tool}: {error}. "
+                           "A full JDK is required. Check JAVA_HOME and PATH.") from error
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"{tool} -version timed out after {error.timeout} seconds. "
+                           "Check your JDK.") from error
     except subprocess.CalledProcessError as error:
         output = (error.stdout or "").strip()
         raise RuntimeError(f"{tool} -version failed (exit {error.returncode}): {output}") from error

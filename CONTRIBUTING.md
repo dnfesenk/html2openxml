@@ -21,7 +21,7 @@ from the repository root and replace the example JDK paths with your own. For Ja
 tests alone, run `mvn clean test` on JDK 17 or later.
 
 If `JAVA_HOME` is unset, the script uses `java` and `javac` from `PATH`. Set `EXPECTED_JAVA`
-to a major version of 11 or later (for example, `17`) to confirm that both tools report it.
+to a major version of 11 or later (for example, `11`) to confirm that both tools report it.
 If `EXPECTED_JAVA` is unset or blank, the script warns for each tool and marks the version
 as unchecked on the `PASS` line. In this mode it still rejects detected versions below 11,
 including legacy `1.8` output, but continues with a warning if it cannot recognize the version.
