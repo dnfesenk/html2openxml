@@ -4,6 +4,7 @@ import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.Body;
 import org.docx4j.wml.ContentAccessor;
@@ -20,6 +21,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
     final WordprocessingMLPackage wordPackage;
     private final Body detached;
     private final Object previous;
+    private Object detachedTree;
 
     static ConversionOutput appendTo(WordprocessingMLPackage wordPackage) {
         return new ConversionOutput(wordPackage, null);
@@ -32,7 +34,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
     private ConversionOutput(WordprocessingMLPackage wordPackage, Body detached) {
         this.wordPackage = wordPackage;
         this.detached = detached;
-        previous = wordPackage.getUserData(KEY);
+        previous = wordPackage == null ? null : wordPackage.getUserData(KEY);
         if (detached != null || previous != null) wordPackage.setUserData(KEY, this);
     }
 
@@ -46,7 +48,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         return detached != null ? detached.getContent() : wordPackage.getMainDocumentPart().getContent();
     }
 
-    int blockCount() {
+    private int blockCount() {
         // Allow the handler to report its own validation errors before requiring a main part.
         if (detached == null && wordPackage.getMainDocumentPart() == null) return 0;
         return getContent().size();
@@ -59,11 +61,44 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         return last instanceof P ? (P) last : null;
     }
 
+    private Object tree() {
+        if (detached != null) return detachedTree;
+        var main = wordPackage.getMainDocumentPart();
+        return main == null ? null : main.getContent();
+    }
+
+    /** A handler can replace a paragraph in place, or XPath can rebuild the entire JAXB tree. */
+    final class ParagraphPosition {
+        private final P paragraph = lastParagraph();
+        private final Object originalTree = tree();
+        final int blocks = blockCount();
+        final int inlines = paragraph == null ? 0 : paragraph.getContent().size();
+
+        boolean matches(P current) {
+            if (current == paragraph) return true;
+            // After a rebuild, assume the handler preserved existing blocks at their positions.
+            return paragraph != null && current != null && originalTree != tree() && blocks == blockCount();
+        }
+
+        int startOfNewContent(P current) {
+            return matches(current) ? inlines : 0;
+        }
+    }
+
+    ParagraphPosition position() {
+        return new ParagraphPosition();
+    }
+
     /** Give direct package writes and RunUtils calls the same view, even if a handler replaces the JAXB tree. */
     void withHandlerBody(Runnable handler) {
-        var main = wordPackage.getMainDocumentPart();
-        if (detached == null || main == null) {
+        if (detached == null) {
             handler.run();
+            return;
+        }
+        var main = wordPackage.getMainDocumentPart();
+        if (main == null) {
+            handler.run();
+            checkMainPart(main);
             return;
         }
 
@@ -72,7 +107,8 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         var model = wordPackage.getDocumentModel();
         var sections = model.getSections();
         var original = main.getJaxbElement();
-        var section = original.getBody().getSectPr();
+        // A refresh during the callback should still use the first section for image and table widths.
+        var section = sections.isEmpty() ? original.getBody().getSectPr() : sections.get(0).getSectPr();
         detached.setSectPr(section == null ? null : XmlUtils.deepCopy(section));
 
         var temporary = RunUtils.getObjectFactory().createDocument();
@@ -82,13 +118,16 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
             // Setting the root also invalidates the XPath binder for the previous document.
             main.setJaxbElement(temporary);
             handler.run();
-            if (wordPackage.getMainDocumentPart() != main) {
-                throw new IllegalStateException("A handler cannot replace the main document part during isolated rendering");
+            checkMainPart(main);
+            // getContent() would silently reload the saved document if the handler cleared the root.
+            if (!main.isUnmarshalled()) {
+                throw new IllegalStateException("A handler cleared the temporary document root");
             }
             // XPath itself can rebuild the tree. Keep the final blocks in the stable output list.
             var content = main.getContent();
             if (content != detached.getContent()) {
                 ConverterUtils.replaceListContent(detached.getContent(), content);
+                detachedTree = new Object();
             }
         } finally {
             wordPackage.setUserData(KEY, this);
@@ -102,6 +141,12 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
             // docx4j refresh() replaces the section list. Only rescan the restored document
             // if the handler rebuilt the model against the temporary body.
             if (model.getSections() != sections) model.refresh();
+        }
+    }
+
+    private void checkMainPart(MainDocumentPart expected) {
+        if (wordPackage.getMainDocumentPart() != expected) {
+            throw new IllegalStateException("A handler added or replaced the main document part. Discard the package.");
         }
     }
 }

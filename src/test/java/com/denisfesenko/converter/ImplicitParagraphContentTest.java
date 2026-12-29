@@ -185,6 +185,7 @@ class ImplicitParagraphContentTest {
         assertEquals("after", org.docx4j.TextUtils.getText(blocks.get(2)));
         assertNull(((P) blocks.get(2)).getPPr());
         assertEquals("original", org.docx4j.TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+        assertNull(RunUtils.getCurrentParagraph(target).getPPr());
     }
 
     @Test

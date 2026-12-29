@@ -8,9 +8,12 @@ import org.docx4j.dml.wordprocessingDrawing.Inline;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.BinaryPartAbstractImage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
+import org.docx4j.wml.Br;
 import org.docx4j.wml.Drawing;
 import org.docx4j.wml.P;
+import org.docx4j.wml.Pict;
 import org.docx4j.wml.R;
+import org.docx4j.wml.STBrType;
 import org.docx4j.wml.Tbl;
 import org.jsoup.nodes.Node;
 import org.junit.jupiter.api.Test;
@@ -30,6 +33,47 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConversionOutputTest {
     private final HtmlToOpenXMLConverter converter = new HtmlToOpenXMLConverter();
+
+    @Test
+    void emptyAppendDoesNotRequireAPackage() {
+        assertNull(converter.convert("", null));
+    }
+
+    @Test
+    void runUtilsUsesTheScopedOutputAndRestoresThePreviousParagraph() throws Exception {
+        var target = converter.convert("prefix");
+        var original = RunUtils.getCurrentParagraph(target);
+        try (var output = ConversionOutput.isolated(target)) {
+            var current = RunUtils.getCurrentParagraph(target);
+            assertNotSame(original, current);
+            assertSame(current, output.lastParagraph());
+        }
+        assertSame(original, RunUtils.getCurrentParagraph(target));
+    }
+
+    @Test
+    void isolatedBlocksCanBeEmptyOrEndWithATable() throws Exception {
+        var target = converter.convert("prefix");
+        assertTrue(converter.renderBlocks("", target).isEmpty());
+        var blocks = converter.renderBlocks("<table><tr><td>cell</td></tr></table>", target);
+        assertEquals(1, blocks.size());
+        assertInstanceOf(Tbl.class, blocks.get(0));
+        assertEquals("prefix", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void lineBreakRuleAndPageBreakStayInTheIsolatedRun() throws Exception {
+        var target = converter.convert("prefix");
+        var original = target.getMainDocumentPart().getJaxbElement();
+        var xml = XmlUtils.marshaltoString(original);
+        var blocks = converter.renderBlocks("<br><hr><pb></pb>", target);
+        assertEquals(1, blocks.size());
+        var run = (R) ((P) blocks.get(0)).getContent().get(0);
+        assertInstanceOf(Br.class, run.getContent().get(0));
+        assertInstanceOf(Pict.class, run.getContent().get(1));
+        assertEquals(STBrType.PAGE, ((Br) run.getContent().get(2)).getType());
+        assertEquals(xml, XmlUtils.marshaltoString(original));
+    }
 
     @Test
     void independentBlocksShareOnlyTheDestinationResources() throws Exception {

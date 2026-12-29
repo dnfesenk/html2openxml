@@ -356,6 +356,9 @@ once with the `TextNode` containing `Hello`.
 Handlers that need inherited properties can override `handleTag(Node, List<Node>, WordprocessingMLPackage)`;
 the source elements are provided from outermost to innermost.
 
+A docx4j XPath query can rebuild the JAXB document tree. After a query, retrieve the current
+paragraph or run again before writing to it. References obtained before the query may be stale.
+
 The tag name `html2openxml-inherited-style` is reserved for internal cell-style wrappers and
 cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
 without invoking user handlers for `div` or re-running handlers from outside a table.

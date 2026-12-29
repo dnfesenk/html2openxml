@@ -13,6 +13,7 @@ import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.Body;
 import org.docx4j.wml.Drawing;
+import org.docx4j.wml.JcEnumeration;
 import org.docx4j.wml.P;
 import org.docx4j.wml.R;
 import org.docx4j.wml.SectPr;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.util.Base64;
@@ -137,6 +139,7 @@ class IsolatedHandlerTest {
             var failure = new IllegalArgumentException("handler failed");
             var custom = withMarker(pkg -> {
                 pkg.getDocumentModel().refresh();
+                assertEquals(4000, pkg.getDocumentModel().getSections().get(0).getPageDimensions().getWritableWidthTwips());
                 if (fail) throw failure;
             });
             if (fail) {
@@ -162,22 +165,124 @@ class IsolatedHandlerTest {
         assertEquals("prefix", TextUtils.getText(original.getJaxbElement()));
     }
 
+    private List<Object> render(HtmlToOpenXMLConverter custom, String html, boolean isolated) throws Exception {
+        if (!isolated) return custom.convert(html).getMainDocumentPart().getContent();
+        var target = converter.convert("prefix");
+        var original = target.getMainDocumentPart().getJaxbElement();
+        var xml = XmlUtils.marshaltoString(original);
+        var blocks = custom.renderBlocks(html, target);
+        assertSame(original, target.getMainDocumentPart().getJaxbElement());
+        assertEquals(xml, XmlUtils.marshaltoString(original));
+        return blocks;
+    }
+
+    private static void queryParagraphs(WordprocessingMLPackage pkg) {
+        assertDoesNotThrow(() -> pkg.getMainDocumentPart().getJAXBNodesViaXPath("//w:p", false));
+    }
+
+    @Test
+    void replacingTheLastParagraphLinksEveryNewRun() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler() {
+            @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                var blocks = pkg.getMainDocumentPart().getContent();
+                blocks.remove(blocks.size() - 1);
+                super.handleTag(node, pkg);
+                if (node.hasAttr("twice")) super.handleTag(node, pkg);
+            }
+        }));
+        for (boolean isolated : List.of(false, true)) {
+            for (boolean twice : List.of(false, true)) {
+                String html = "<p>&nbsp;<a href='https://example.org'><img alt='image'"
+                        + (twice ? " twice" : "") + "></a></p>";
+                var paragraph = (P) render(custom, html, isolated).get(0);
+                assertEquals(1, paragraph.getContent().size());
+                var link = assertInstanceOf(P.Hyperlink.class, XmlUtils.unwrap(paragraph.getContent().get(0)));
+                assertEquals(twice ? "imageimage" : "image", TextUtils.getText(link));
+            }
+        }
+    }
+
+    @Test
+    void replacementImageParagraphGetsAlignmentAndListIndent() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler() {
+            @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                var main = pkg.getMainDocumentPart();
+                main.getContent().remove(main.getContent().size() - 1);
+                main.addParagraphOfText("image");
+            }
+        }));
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<div style='text-align:center'>old<img></div>"
+                    + "<ul><li>x<p>&nbsp;<img></p></li></ul>", isolated);
+            assertEquals(3, blocks.size());
+            assertEquals(JcEnumeration.CENTER, ((P) blocks.get(0)).getPPr().getJc().getVal());
+            assertEquals(BigInteger.valueOf(720), ((P) blocks.get(2)).getPPr().getInd().getLeft());
+        }
+    }
+
+    @Test
+    void ignoredImageAfterXPathDoesNotAlignAnExistingRule() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler() {
+            @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                queryParagraphs(pkg);
+                super.handleTag(node, pkg);
+            }
+        }));
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<hr><div style='text-align:center'><img src='unsupported'></div>", isolated);
+            assertEquals(1, blocks.size());
+            assertNull(((P) blocks.get(0)).getPPr());
+        }
+    }
+
     @Test
     void customBlockAfterXPathInAListItemKeepsContinuationIndentation() throws Exception {
-        var target = converter.convert("prefix");
         var custom = withMarker(pkg -> {
-            var main = pkg.getMainDocumentPart();
-            assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", false));
-            main.addParagraphOfText("continuation");
+            queryParagraphs(pkg);
+            pkg.getMainDocumentPart().addParagraphOfText("continuation");
         });
-        var blocks = custom.renderBlocks("<ol><li>item<marker></marker></li></ol>", target);
-        assertEquals(2, blocks.size());
-        assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
-        var continuation = (P) blocks.get(1);
-        assertEquals("continuation", TextUtils.getText(continuation));
-        assertNull(continuation.getPPr().getNumPr());
-        assertEquals(BigInteger.valueOf(720), continuation.getPPr().getInd().getLeft());
-        assertEquals("prefix", TextUtils.getText(RunUtils.getCurrentParagraph(target)));
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ol><li>item<marker></marker></li></ol>", isolated);
+            assertEquals(2, blocks.size());
+            assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            var continuation = (P) blocks.get(1);
+            assertEquals("continuation", TextUtils.getText(continuation));
+            assertNull(continuation.getPPr().getNumPr());
+            assertEquals(BigInteger.valueOf(720), continuation.getPPr().getInd().getLeft());
+        }
+    }
+
+    @Test
+    void xpathBeforeListParagraphsAndHeadingsKeepsMarkersWithTheirText() throws Exception {
+        var custom = withMarker(IsolatedHandlerTest::queryParagraphs);
+        for (boolean isolated : List.of(false, true)) {
+            for (String tag : List.of("p", "h2")) {
+                var item = "<li><marker></marker><" + tag + ">item</" + tag + "></li>";
+                var blocks = render(custom, "<ol>" + item.repeat(2) + "</ol>", isolated);
+                assertEquals(2, blocks.size());
+                for (Object block : blocks) {
+                    var paragraph = (P) block;
+                    assertEquals("item", TextUtils.getText(paragraph));
+                    assertNotNull(paragraph.getPPr().getNumPr());
+                    if ("h2".equals(tag)) assertEquals("Heading2", paragraph.getPPr().getPStyle().getVal());
+                }
+            }
+        }
+    }
+
+    @Test
+    void whitespaceAfterAnXPathHandlerUsesTheLiveListParagraph() throws Exception {
+        var custom = withMarker(pkg -> {
+            queryParagraphs(pkg);
+            var text = RunUtils.getObjectFactory().createText();
+            text.setValue("M");
+            RunUtils.getCurrentRun(pkg).getContent().add(text);
+        });
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, "<ul><li><marker></marker> <b>two</b></li></ul>", isolated);
+            assertEquals(1, blocks.size());
+            assertEquals("M two", TextUtils.getText(blocks.get(0)));
+        }
     }
 
     @Test
@@ -257,6 +362,29 @@ class IsolatedHandlerTest {
         var custom = withMarker(pkg -> { throw failure; });
         assertSame(failure, assertThrows(IllegalArgumentException.class,
                 () -> custom.renderBlocks("<marker></marker>", new WordprocessingMLPackage())));
+    }
+
+    @Test
+    void addingAMissingMainPartDuringIsolatedRenderingIsRejected() throws Exception {
+        var target = new WordprocessingMLPackage();
+        var replacement = new MainDocumentPart();
+        var custom = withMarker(pkg -> assertDoesNotThrow(() -> pkg.addTargetPart(replacement)));
+        var error = assertThrows(IllegalStateException.class,
+                () -> custom.renderBlocks("<marker></marker>", target));
+        assertTrue(error.getMessage().contains("Discard the package"));
+    }
+
+    @Test
+    void clearingTheRootCannotReloadStoredContentIntoTheFragment() throws Exception {
+        var saved = new ByteArrayOutputStream();
+        converter.convert("original").save(saved);
+        var target = WordprocessingMLPackage.load(new ByteArrayInputStream(saved.toByteArray()));
+        var main = target.getMainDocumentPart();
+        var original = main.getJaxbElement();
+        var custom = withMarker(pkg -> main.setJaxbElement((org.docx4j.wml.Document) null));
+        assertThrows(IllegalStateException.class, () -> custom.renderBlocks("<marker></marker>", target));
+        assertSame(original, main.getJaxbElement());
+        assertEquals("original", TextUtils.getText(original));
     }
 
     @Test

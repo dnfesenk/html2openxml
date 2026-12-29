@@ -126,11 +126,15 @@ public class HtmlToOpenXMLConverter {
      * Renders independent blocks for future table cell conversion (#29). Styles, numbering,
      * images and relationships belong to the supplied package. On failure these resources
      * can remain, and embedded images still count towards the document image limit.
-     * Discard the package if rollback is required.
+     * Discard the package if rollback is required. The result can be empty or end with a table.
+     * A cell renderer must supply a trailing paragraph when needed.
      *
      * <p>Custom handlers and table conversion see only the fragment in the main part.
-     * A replacement body supplies the new blocks on success. Document-level edits such as
-     * background and page layout changes are discarded. Replacing the main part is unsupported.
+     * A replacement body supplies the new blocks on success. Changes to the temporary document
+     * background and its copied first-section settings are discarded. The shared document model
+     * can expose live sections of the original document. Handlers must not edit them.
+     * Adding or replacing the main part is unsupported. Discard the package if this happens,
+     * because restoring the main part shortcut does not roll back parts or relationships.
      * Handlers that allocate identifiers such as bookmark IDs must account for the whole document.
      *
      * <p>Each callback resets the XPath binder. Repeated XPath queries can rebuild the growing
@@ -155,7 +159,7 @@ public class HtmlToOpenXMLConverter {
         NodeTraversor.filter(new NodeFilter() {
             private boolean paragraphEnded;
             private Node lastInlineBlock;
-            private P pendingListParagraph;
+            private ConversionOutput.ParagraphPosition pendingListParagraph;
             private Node pendingListItem;
 
             private boolean isBuiltInListItem(Node node) {
@@ -205,13 +209,11 @@ public class HtmlToOpenXMLConverter {
             }
 
             private void handleImage(Node node, TagHandler handler) {
-                int previousBlockCount = output.blockCount();
-                P previousParagraph = output.lastParagraph();
-                int previousParagraphSize = previousParagraph == null ? 0 : previousParagraph.getContent().size();
+                var before = output.position();
                 Node block = InlineCss.closestBlock(node);
                 boolean newBlock = lastInlineBlock != null && block != lastInlineBlock
                         && (block == null || !block.nodeName().equals("p"));
-                if (paragraphEnded || (newBlock && previousParagraphSize > 0)) {
+                if (paragraphEnded || (newBlock && before.inlines > 0)) {
                     RunUtils.createParagraph(wordMLPackage, null);
                 }
                 // Keep validation/embedding exceptions unchanged. Only commit paragraph
@@ -219,17 +221,23 @@ public class HtmlToOpenXMLConverter {
                 invoke(node, handler);
                 List<Object> content = output.getContent();
                 P paragraph = output.lastParagraph();
-                boolean sameParagraph = paragraph == previousParagraph || content.size() == previousBlockCount;
-                boolean added = paragraph != null && paragraph.getContent().size() > (sameParagraph ? previousParagraphSize : 0);
-                if (added) {
+                if (paragraph != null && paragraph.getContent().size() > before.startOfNewContent(paragraph)) {
                     indentListContinuation(node, paragraph);
                     InlineCss.alignImplicitParagraph(node, paragraph);
                     lastInlineBlock = block;
                     paragraphEnded = false;
-                } else if (content.size() > previousBlockCount && paragraph != null && paragraph.getContent().isEmpty()) {
+                } else if (content.size() > before.blocks && paragraph != null && paragraph.getContent().isEmpty()) {
                     // Discard the speculative block boundary for a source without an alt fallback.
                     content.remove(content.size() - 1);
                 }
+            }
+
+            private P emptyListParagraph(Node node) {
+                if (pendingListItem == null || node.parentNode() != pendingListItem) return null;
+                P current = output.lastParagraph();
+                if (current == null || !pendingListParagraph.matches(current) || !current.getContent().isEmpty()
+                        || current.getPPr() == null || current.getPPr().getNumPr() == null) return null;
+                return current;
             }
 
             private FilterResult handleNode(Node node, boolean linkedBreak) {
@@ -238,30 +246,28 @@ public class HtmlToOpenXMLConverter {
                     var properties = RunUtils.getObjectFactory().createPPr();
                     listNumbering.numberItem(node, properties, wordMLPackage);
                     RunUtils.createParagraph(wordMLPackage, properties);
-                    pendingListParagraph = RunUtils.getCurrentParagraph(wordMLPackage);
+                    pendingListParagraph = output.position();
                     pendingListItem = node;
                     paragraphEnded = false;
                     lastInlineBlock = node;
                 }
                 if (tagHandler != null) {
+                    P emptyItem = emptyListParagraph(node);
                     if (node instanceof TextNode && ((TextNode) node).isBlank()
-                            && (ListNumbering.isList(node.parentNode())
-                                || (pendingListItem != null && node.parentNode() == pendingListItem && pendingListParagraph.getContent().isEmpty()))) {
+                            && (ListNumbering.isList(node.parentNode()) || emptyItem != null)) {
                         return FilterResult.CONTINUE;
                     }
                     boolean heading = tagHandler instanceof HeadingHandler;
                     if (heading && isEmptyHeading((Element) node)) {
                         return FilterResult.SKIP_ENTIRELY;
                     }
-                    if (pendingListItem != null && node.parentNode() == pendingListItem
-                            && (heading || ("p".equals(node.nodeName()) && tagHandler.getClass() == ParagraphHandler.class))
-                            && pendingListParagraph.getContent().isEmpty()
-                            && output.lastParagraph() == pendingListParagraph) {
+                    if (emptyItem != null && (heading
+                            || ("p".equals(node.nodeName()) && tagHandler.getClass() == ParagraphHandler.class))) {
                         invoke(node, tagHandler);
                         var paragraph = output.lastParagraph();
                         if (paragraph.getPPr() == null) paragraph.setPPr(RunUtils.getObjectFactory().createPPr());
-                        paragraph.getPPr().setNumPr(pendingListParagraph.getPPr().getNumPr());
-                        output.getContent().remove(pendingListParagraph);
+                        paragraph.getPPr().setNumPr(emptyItem.getPPr().getNumPr());
+                        output.getContent().remove(emptyItem);
                         pendingListItem = null;
                         pendingListParagraph = null;
                         paragraphEnded = false;
@@ -335,10 +341,10 @@ public class HtmlToOpenXMLConverter {
                     } else if (tagHandler.isRepeatable()) {
                         activeTags.add(node);
                     } else {
-                        P previous = output.lastParagraph();
+                        var before = output.position();
                         invoke(node, tagHandler);
                         P paragraph = output.lastParagraph();
-                        if (paragraph != null && paragraph != previous) {
+                        if (paragraph != null && !before.matches(paragraph)) {
                             indentListContinuation(node, paragraph);
                         }
                     }
@@ -356,15 +362,11 @@ public class HtmlToOpenXMLConverter {
                         ? Hyperlinks.enclosingAnchor(node) : null;
                 if (anchor == null || !hyperlinks.hasTarget(anchor)) return handleNode(node, false);
 
-                int previousBlockCount = output.blockCount();
-                P previous = output.lastParagraph();
-                int size = previous == null ? 0 : previous.getContent().size();
+                var before = output.position();
                 FilterResult result = handleNode(node, handler.getClass() == BreakHandler.class);
                 P paragraph = output.lastParagraph();
                 if (paragraph != null) {
-                    // A handler's first XPath query can recreate the paragraph in place.
-                    boolean sameParagraph = paragraph == previous || output.blockCount() == previousBlockCount;
-                    hyperlinks.wrapContent(anchor, paragraph, sameParagraph ? size : 0, wordMLPackage);
+                    hyperlinks.wrapContent(anchor, paragraph, before.startOfNewContent(paragraph), wordMLPackage);
                 }
                 return result;
             }
