@@ -401,20 +401,101 @@ class IsolatedHandlerTest {
     }
 
     @Test
-    void trailingSpaceDoesNotRestoreIndentationRemovedByAHandler() throws Exception {
+    void whitespaceDoesNotAlignACustomParagraphUntilInlineContentArrives() throws Exception {
+        var custom = withMarker(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one"));
+        String start = "<div style='text-align:center'><ul><li><marker></marker>";
+        String end = "</li></ul></div>";
+        for (boolean isolated : List.of(false, true)) {
+            for (String suffix : List.of("", "\n", "\n<!-- end -->", "\n<p>next</p>")) {
+                var blocks = render(custom, start + suffix + end, isolated);
+                var first = (P) blocks.get(1);
+                assertNull(first.getPPr().getJc());
+                assertEquals("one", TextUtils.getText(first));
+            }
+            var blocks = render(custom, start + " <b>two</b>" + end, isolated);
+            var paragraph = (P) blocks.get(1);
+            assertEquals("one two", TextUtils.getText(paragraph));
+            assertEquals(JcEnumeration.CENTER, paragraph.getPPr().getJc().getVal());
+        }
+    }
+
+    @Test
+    void separatorDoesNotRestorePropertiesRemovedByAHandler() throws Exception {
         var custom = new HtmlToOpenXMLConverter(Map.of(
                 "marker", handler(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one")),
-                "reset", handler(pkg -> RunUtils.getCurrentParagraph(pkg).setPPr(null))));
+                "reset", handler(pkg -> RunUtils.getCurrentParagraph(pkg).setPPr(null)),
+                "check", handler(pkg -> assertNull(RunUtils.getCurrentParagraph(pkg).getPPr()))));
+        String start = "<ul style='text-align:center'><li><marker></marker><reset></reset> ";
         for (boolean isolated : List.of(false, true)) {
-            var blocks = render(custom, "<ul><li><marker></marker><reset></reset> </li></ul>", isolated);
+            var blocks = render(custom, start + "</li></ul>", isolated);
             assertEquals(2, blocks.size());
             assertNull(((P) blocks.get(1)).getPPr());
+
+            var continued = render(custom, start + "<span><check></check>two</span></li></ul>", isolated);
+            assertEquals("one two", TextUtils.getText(continued.get(1)));
+        }
+    }
+
+    @Test
+    void trailingWhitespaceDoesNotInvokeRepeatableHandlersOrCreateALink() throws Exception {
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "marker", handler(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one")),
+                "watch", new TagHandler() {
+                    public boolean isRepeatable() { return true; }
+                    public void handleTag(Node node, WordprocessingMLPackage pkg) {
+                        fail("Unexpected handler call for list indentation");
+                    }
+                }));
+        String html = "<watch><a href='https://example.org'><ul><li><marker></marker>\n</li></ul></a></watch>";
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, html, isolated);
+            var paragraph = (P) blocks.get(1);
+            assertEquals("one", TextUtils.getText(paragraph));
+            assertEquals(1, paragraph.getContent().size());
+            assertInstanceOf(R.class, paragraph.getContent().get(0));
+        }
+    }
+
+    @Test
+    void removingTheMarkerSurvivesXPathInTheSameOrAnotherHandler() throws Exception {
+        Consumer<WordprocessingMLPackage> remove = pkg -> RunUtils.getCurrentParagraph(pkg).getPPr().setNumPr(null);
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "query", handler(IsolatedHandlerTest::queryParagraphs),
+                "remove", handler(remove),
+                "both", handler(pkg -> {
+                    queryParagraphs(pkg);
+                    remove.accept(pkg);
+                })));
+        for (boolean isolated : List.of(false, true)) {
+            for (String tags : List.of("<both></both>", "<remove></remove><query></query>",
+                    "<query></query><remove></remove>")) {
+                var blocks = render(custom, "<ul><li>" + tags + "\n<p>text</p></li></ul>", isolated);
+                assertEquals(1, blocks.size(), tags);
+                var paragraph = (P) blocks.get(0);
+                assertEquals("text", TextUtils.getText(paragraph));
+                if (paragraph.getPPr() != null) assertNull(paragraph.getPPr().getNumPr());
+            }
+        }
+    }
+
+    @Test
+    void separatorFollowsTheLastOfTwoCustomParagraphs() throws Exception {
+        var custom = withMarker(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one"));
+        String html = "<ul><li><marker></marker><marker></marker> <b>two</b></li></ul>";
+        for (boolean isolated : List.of(false, true)) {
+            var blocks = render(custom, html, isolated);
+            assertEquals(3, blocks.size());
+            assertNotNull(((P) blocks.get(0)).getPPr().getNumPr());
+            assertEquals("", TextUtils.getText(blocks.get(0)));
+            assertEquals("one", TextUtils.getText(blocks.get(1)));
+            assertEquals("one two", TextUtils.getText(blocks.get(2)));
         }
     }
 
     @Test
     void whitespaceAfterACustomListParagraphSeparatesInlineText() throws Exception {
         var custom = new HtmlToOpenXMLConverter(Map.of(
+                "query", handler(IsolatedHandlerTest::queryParagraphs),
                 "marker", handler(pkg -> pkg.getMainDocumentPart().addParagraphOfText("one")),
                 "img", new ImageHandler() {
                     @Override public void handleTag(Node node, WordprocessingMLPackage pkg) {
@@ -427,7 +508,8 @@ class IsolatedHandlerTest {
                     }
                 }));
         for (boolean isolated : List.of(false, true)) {
-            for (var tag : List.of("<marker></marker>", "<span><marker></marker></span>",
+            for (var tag : List.of("<marker></marker>", "<marker></marker><query></query>",
+                    "<marker></marker> <!-- separator -->", "<span><marker></marker></span>",
                     "<a href='https://example.org'><marker></marker></a>", "<img>", "<table></table>")) {
                 var blocks = render(custom, "<ul><li>" + tag + " <b>two</b></li></ul>", isolated);
                 assertEquals(2, blocks.size(), tag);

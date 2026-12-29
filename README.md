@@ -357,12 +357,15 @@ Handlers that need inherited properties can override `handleTag(Node, List<Node>
 the source elements are provided from outermost to innermost.
 
 A docx4j XPath query can rebuild the JAXB document tree. After a query, retrieve the current
-paragraph or run again before writing to it. Avoid inserting, removing or replacing blocks
-in the same callback as the query, since the converter can lose track of link boundaries,
-image formatting and list markers.
-Later queries with `refreshXmlFirst=false` can miss content added since the first query.
-Inside a link, append to the current paragraph in place. Replacing it with a copy can include
-earlier text or hyperlinks in the new link.
+paragraph or run again before writing to it. You can append blocks at the end. If a handler
+uses XPath in a link or list item, avoid inserting blocks before existing ones, removing blocks
+or replacing them. This applies to all handlers in that link or item. These edits can disrupt
+link boundaries, image formatting and list numbering. Inside a link, append to the current
+paragraph in place. Replacing it with a copy can include earlier text or hyperlinks in the new link.
+
+Repeated XPath queries with `refreshXmlFirst=false` can miss later edits. Calling
+`getJAXBNodesViaXPath` twice with `refreshXmlFirst=true` can throw a `NullPointerException` in JAXB.
+To inspect the latest blocks, iterate over `wordMLPackage.getMainDocumentPart().getContent()` directly.
 
 The tag name `html2openxml-inherited-style` is reserved for internal cell-style wrappers and
 cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS

@@ -20,6 +20,7 @@ import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.wml.P;
 import org.jsoup.Jsoup;
+import org.jsoup.nodes.Comment;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
@@ -140,10 +141,11 @@ public class HtmlToOpenXMLConverter {
      *
      * <p>Each callback resets the XPath binder. Repeated XPath queries can rebuild the growing
      * fragment on every call and take quadratic time. After rendering, the next XPath query
-     * can invalidate previously obtained JAXB references. Handlers can also initialize the
-     * cached document model. Call {@code wordMLPackage.getDocumentModel().refresh()} after
-     * adding, replacing or removing sections. Avoid iterating the main content or using the
-     * same package concurrently during rendering.
+     * can invalidate previously obtained JAXB references. Before rendering a custom tag or table,
+     * the converter initializes the cached document model from the original document.
+     * Call {@code wordMLPackage.getDocumentModel().refresh()} after
+     * adding, replacing or removing sections. Do not retain an iterator over the main content
+     * across rendering or use the same package concurrently.
      */
     List<Object> renderBlocks(String html, WordprocessingMLPackage wordMLPackage) {
         Document document = Jsoup.parseBodyFragment(html);
@@ -205,10 +207,11 @@ public class HtmlToOpenXMLConverter {
                 if (before == null) return;
                 P current = output.lastParagraph();
                 if (current == null) return;
-                if (current == pendingListParagraph.live() && hasNumbering(current)) {
-                    // A later handler may shift the item again or rebuild the tree with XPath.
+                int blocks = output.getContent().size();
+                // A handler may remove the marker without moving the paragraph during an XPath rebuild.
+                if (current == pendingListParagraph.live() && (hasNumbering(current) || blocks == before.blocks)) {
                     pendingListParagraph = output.position();
-                } else if (output.getContent().size() >= before.blocks
+                } else if (blocks >= before.blocks
                         && current.getContent().size() > before.startOfNewContent(current)) {
                     handlerParagraph = output.position();
                 }
@@ -265,6 +268,14 @@ public class HtmlToOpenXMLConverter {
                 return current;
             }
 
+            private boolean separatesHandlerText(Node node) {
+                if (handlerParagraph == null || !handlerParagraph.matches(output.lastParagraph())) return false;
+                Node next = node.nextSibling();
+                while (next instanceof Comment) next = next.nextSibling();
+                if (next instanceof TextNode) return !((TextNode) next).isBlank();
+                return next instanceof Element && !((Element) next).isBlock();
+            }
+
             private FilterResult handleNode(Node node, boolean linkedBreak) {
                 TagHandler tagHandler = tagHandlerMap.get(node.nodeName());
                 if (isBuiltInListItem(node)) {
@@ -280,11 +291,9 @@ public class HtmlToOpenXMLConverter {
                 if (tagHandler != null) {
                     P emptyItem = emptyListParagraph(node);
                     boolean blank = node instanceof TextNode && ((TextNode) node).isBlank();
-                    if (blank) {
-                        if (ListNumbering.isList(node.parentNode())) return FilterResult.CONTINUE;
-                        // Preserve word spacing only while the handler's paragraph is current.
-                        if (emptyItem != null && (handlerParagraph == null
-                                || !handlerParagraph.matches(output.lastParagraph()))) return FilterResult.CONTINUE;
+                    if (blank && (ListNumbering.isList(node.parentNode())
+                            || (emptyItem != null && !separatesHandlerText(node)))) {
+                        return FilterResult.CONTINUE;
                     }
                     boolean heading = tagHandler instanceof HeadingHandler;
                     if (heading && isEmptyHeading((Element) node)) {
@@ -335,9 +344,11 @@ public class HtmlToOpenXMLConverter {
                         if (linkedBreak) {
                             paragraph.getContent().add(RunUtils.getObjectFactory().createR());
                         }
-                        // Preserving a separator must not undo a handler's removal of paragraph properties.
-                        if (!blank || emptyItem == null) indentListContinuation(node, paragraph);
-                        InlineCss.alignImplicitParagraph(node, paragraph);
+                        // A separator between words must preserve the handler's paragraph formatting.
+                        if (!blank || emptyItem == null) {
+                            indentListContinuation(node, paragraph);
+                            InlineCss.alignImplicitParagraph(node, paragraph);
+                        }
                         lastInlineBlock = block;
                     }
                     if (tagHandler instanceof PlainTextHandler) {
