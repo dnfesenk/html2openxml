@@ -29,7 +29,7 @@ including legacy `1.8` output, but continues with a warning if it cannot recogni
 ### POSIX shell
 
 ```sh
-python3 -m unittest discover -s scripts -p 'test_readme_smoke.py' &&
+python3 -B -m unittest discover -s scripts &&
 JAVA_HOME=/path/to/jdk-17 mvn --batch-mode --no-transfer-progress clean verify \
   org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath \
   -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt &&
@@ -45,8 +45,8 @@ replace `py -3` with `python` and make sure that `python` runs Python 3.8 or lat
 $previousJavaHome = $env:JAVA_HOME
 $previousExpectedJava = $env:EXPECTED_JAVA
 try {
-    py -3 -m unittest discover -s scripts -p 'test_readme_smoke.py'
-    if ($LASTEXITCODE -ne 0) { throw "README tests failed" }
+    py -3 -B -m unittest discover -s scripts
+    if ($LASTEXITCODE -ne 0) { throw "Python tests failed" }
     $env:JAVA_HOME = 'C:\Java\jdk-17'
     mvn clean verify org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath '-DincludeScope=runtime' '-Dmdep.outputFile=target/runtime-classpath.txt'
     if ($LASTEXITCODE -ne 0) { throw "Maven verification failed" }
@@ -73,9 +73,13 @@ try {
 ## Continuous integration
 
 The [workflow](.github/workflows/ci.yml) runs on pull requests, pushes to `main`, tags matching
-`v*`, and manual triggers. Each job runs `mvn verify`, builds the runtime classpath, and
-sets `EXPECTED_JAVA` for the smoke check. The Java 17 job runs the
-[Python tests](scripts/test_readme_smoke.py) before Maven.
+`v*` or `[0-9]*`, and manual triggers. Each job runs `mvn verify`, builds the runtime classpath,
+and sets `EXPECTED_JAVA` for the smoke check. The Java 17 job runs the Python tests before Maven.
+
+On tag runs, CI requires an annotated `vX.Y.Z` tag. A numeric tag without the `v` also triggers
+CI and fails tag validation. The version must match the POM, all three README dependencies
+and a dated changelog heading. The heading date must match the tagger's timestamp in UTC.
+For local checks, supply `RELEASE_TAG` and `RELEASE_TAG_DATE` together or leave both unset.
 
 | Smoke check runtime | Build JDK | JUnit suite | Python tests |
 | --- | --- | --- | --- |
@@ -106,8 +110,10 @@ once each in descending numeric order as `## X.Y.Z — YYYY-MM-DD` using the UTC
 Use `Unreleased` instead of a date for pending changes. Omit leading zeros and future dates.
 
 The README must use the highest dated version in the POM's `X.Y` series. The POM version
-must match it or be a newer `X.Y.Z-SNAPSHOT`. For a new series without a dated release,
-the snapshot must follow the highest dated release overall and the README must use that release.
+must match it or be a newer `X.Y.Z-SNAPSHOT`. For a new series, the snapshot must follow
+the highest dated release overall and the README must use that release. Only when a newer
+major has shipped can a new minor use the highest lower release of the same major.
+For example, after `3.0.0` ships, `2.4.0-SNAPSHOT` can use `2.3.1` even if `2.5.0` exists.
 
 ## Publishing (maintainers)
 
@@ -117,7 +123,37 @@ The `release` profile in [pom.xml](pom.xml) uses the
 
 ### Before your first release
 
-Configure your GPG signing key. Generate a user token in the Central Portal account settings.
+Configure GPG to sign with the **primary key**. [Central cannot verify signatures made
+with a signing subkey](https://central.sonatype.org/publish/requirements/gpg/#delete-a-sub-key).
+Replace `FINGERPRINT` throughout with the primary key's full uppercase fingerprint without
+spaces. Keep the quoted `!` in both Maven signing commands to
+[select that exact key](https://www.gnupg.org/documentation/manuals/gnupg/Specify-a-User-ID.html)
+even when a signing subkey is available.
+
+Publish the public key to a
+[supported keyserver](https://central.sonatype.org/publish/requirements/gpg/#distributing-your-public-key)
+with `gpg --keyserver hkps://keyserver.ubuntu.com --send-keys FINGERPRINT`.
+Fetch it into a temporary keyring and confirm the displayed fingerprint matches.
+The example uses the [system resolver](https://www.gnupg.org/documentation/manuals/gnupg/Dirmngr-Options.html)
+to avoid `keyserver receive failed: Invalid argument` observed on macOS.
+
+```sh
+(
+  set -e
+  GNUPGHOME=$(mktemp -d)
+  export GNUPGHOME
+  trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
+  printf '%s\n' standard-resolver > "$GNUPGHOME/dirmngr.conf"
+  gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys FINGERPRINT
+  gpg --fingerprint FINGERPRINT
+)
+```
+
+If `--send-keys` fails with the same error, add `standard-resolver` on its own line to
+`dirmngr.conf` in your usual GnuPG directory (`gpgconf --list-dirs homedir`). Preserve
+the existing settings. Run `gpgconf --kill dirmngr` and retry the upload of the public key.
+
+Generate a user token in the Central Portal account settings.
 Export the token username as `CENTRAL_TOKEN_USERNAME` and the token password as
 `CENTRAL_TOKEN_PASSWORD` in the deployment shell. Keep both values out of the repository.
 Add this `central` server entry under `<servers>` in `~/.m2/settings.xml`.
@@ -132,18 +168,94 @@ Add this `central` server entry under `<servers>` in `~/.m2/settings.xml`.
 
 ### Release checklist
 
-1. On a release branch, update the version in `pom.xml` and all three README dependencies.
-   Add the dated changelog heading and run the [local checks](#local-checks). Don't merge
-   into `main` until the artifact is available on Maven Central.
-2. With JDK 17 or later, run `mvn -Prelease deploy -Dcentral.skipUpload=true -Dgpg.skip=true`.
-   Inspect the unsigned bundle at `target/central-publishing/central-bundle.zip`.
-3. Tag the release commit as `vX.Y.Z`, push the tag, and wait for tag CI to pass.
-4. From a clean checkout of that tag, export the token variables and run `mvn -Prelease deploy`
-   to sign and upload the release. Wait for validation.
-   - If validation fails, drop the failed deployment in the Portal and fix the cause.
-     If the fix needs a new commit, use a new version and tag. Remove the changelog
-     heading for the abandoned version and move its notes to the new release. Update the POM and README
-     and repeat the checks. Leave existing tags intact.
+Use a POSIX shell at the repository root. Replace `X.Y.Z` and the JDK path below.
+Stop on any failure. Wait until Maven Central serves the release before merging into `main`.
+
+1. On a release branch, set `pom.xml` and all three README dependencies to `X.Y.Z`.
+   **Before tagging**, commit these changes with the changelog heading `## X.Y.Z — YYYY-MM-DD`.
+   Use the UTC calendar date on which you create the tag (`date -u +%Y-%m-%d`). The ordinary
+   future-date check catches a local date ahead of UTC but misses stale or earlier dates.
+   Run the [local checks](#local-checks), then check the proposed tag and date explicitly
+   while the JAR and runtime classpath are still available.
+
+   ```sh
+   RELEASE_TAG=vX.Y.Z RELEASE_TAG_DATE=$(date -u +%Y-%m-%d) \
+     EXPECTED_JAVA=11 JAVA_HOME=/path/to/jdk-11 python3 scripts/readme_smoke.py
+   ```
+
+2. Confirm that `git status --porcelain` prints nothing. In the deployment shell with JDK 17
+   or later, use the same `~/.m2/settings.xml` for the dry run and upload. The
+   [local check](scripts/check_central.py) verifies the `central` entry and checks that both
+   referenced variables are exported and nonempty without printing their values.
+
+   ```sh
+   python3 scripts/check_central.py &&
+     mvn -Prelease clean deploy -Dcentral.skipUpload=true -Dgpg.keyname='FINGERPRINT!'
+   ```
+
+   The dry run skips upload and cannot authenticate the token. Check its expiration in the
+   Portal. If you have a previous deployment ID, you can test authentication by
+   [querying its status](https://central.sonatype.org/publish/publish-portal-api/#verify-status-of-the-deployment).
+   Keep the authorization header out of logs, command arguments and shell history.
+
+   Confirm that Maven created a fresh bundle and skipped the upload. Maven's offline mode
+   (`-o`) skips bundle creation. Verify the POM and all three JARs against the primary key.
+
+   ```sh
+   (
+     set -e
+     bundle=$(mktemp -d)
+     trap 'rm -rf "$bundle"' EXIT
+     unzip -q target/central-publishing/central-bundle.zip -d "$bundle"
+     base="$bundle/com/denisfesenko/html2openxml/X.Y.Z/html2openxml-X.Y.Z"
+     for file in "$base.pom" "$base.jar" "$base-sources.jar" "$base-javadoc.jar"; do
+       report=$(gpg --batch --status-fd=1 --verify "$file.asc" "$file")
+       signer=$(printf '%s\n' "$report" | awk '$2 == "VALIDSIG" { print $3 }')
+       if [ "$signer" != FINGERPRINT ]; then
+         echo "Unexpected signer for $file" >&2
+         exit 1
+       fi
+     done
+     echo "All signatures verified"
+   )
+   ```
+
+3. Push the release branch. In **Actions → CI → Run workflow**, select that branch and
+   start a manual run. Confirm its full commit SHA matches `git rev-parse HEAD` and wait
+   for all three [CI jobs](#continuous-integration) to pass. Pull request CI tests the
+   [merge commit](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+   and cannot replace this run.
+
+   Confirm that `git status --porcelain` is still empty and `date -u +%Y-%m-%d` matches
+   the changelog heading. If the date changed, update the heading and commit it. For any
+   new commit, repeat steps 1 and 2, then restart step 3 from the push and manual CI run.
+
+   Create the local annotated tag with `git tag -a vX.Y.Z -m "Release vX.Y.Z"`. **Before
+   pushing**, check its type, target commit and UTC date. Substitute the full SHA from the
+   passing manual run for `COMMIT_SHA` and the heading date for `YYYY-MM-DD`.
+
+   ```sh
+   format='%(objecttype) %(*objectname) %(taggerdate:format-local:%Y-%m-%d)'
+   actual=$(TZ=UTC git for-each-ref --format="$format" refs/tags/vX.Y.Z) &&
+     test "$actual" = "tag COMMIT_SHA YYYY-MM-DD" && echo "Tag verified"
+   ```
+
+   Stop unless you see `Tag verified`. You may delete a tag you have **never pushed** with
+   `git tag -d vX.Y.Z` and correct the problem. Once the check passes, push only that tag
+   with `git push --no-follow-tags origin refs/tags/vX.Y.Z` and wait for tag CI to pass.
+   After the tag is pushed, follow [Abandoned tags](#abandoned-tags) if a fix needs a new commit.
+4. From a clean checkout of that tag, recheck the token settings in the upload shell,
+   sign and upload the release.
+
+   ```sh
+   python3 scripts/check_central.py && mvn -Prelease deploy -Dgpg.keyname='FINGERPRINT!'
+   ```
+
+   Maven signs a new bundle for upload. In this checkout, rerun the signature loop from
+   step 2 on that bundle with the same primary fingerprint. Require `All signatures verified`
+   and successful Portal validation before publishing.
+   If either check fails, drop the deployment in the Portal and fix the cause.
+   If the fix requires a new commit, follow [Abandoned tags](#abandoned-tags).
 5. Because `autoPublish` is disabled, publish manually in the Central Portal after validation.
    Verify that Maven Central serves both the POM and JAR.
 6. Merge the release branch with a merge commit to preserve the tag. Run
@@ -152,3 +264,11 @@ Add this `central` server entry under `<servers>` in `~/.m2/settings.xml`.
 7. Create a GitHub release from the existing tag with the corresponding changelog notes.
 8. In a follow-up change, set the POM to the next development version (`X.Y.Z-SNAPSHOT`).
    Leave the README dependencies at the published version.
+
+### Abandoned tags
+
+Leave the pushed tag `vA.B.C` intact. Never move, delete or reuse it, and never create a
+GitHub release for it. Record `Abandoned vA.B.C`, the reason and the replacement tag
+`vX.Y.Z` in the release pull request or tracking issue. Move the notes to the replacement
+version and include the sentence “vA.B.C was tagged but never published.” Remove the
+abandoned version's heading and restart the checklist with the new version and tag.

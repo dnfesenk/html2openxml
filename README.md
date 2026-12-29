@@ -371,9 +371,16 @@ without invoking user handlers for `div` or re-running handlers from outside a t
 
 ## Contributing
 
-Use **JDK 17 or later** to build from source and run the tests. See the contributor guide
-for [local checks](CONTRIBUTING.md#local-checks), [continuous integration](CONTRIBUTING.md#continuous-integration),
-and [publishing releases](CONTRIBUTING.md#publishing-maintainers).
+Use **JDK 17 or later** to build from source and run the unit tests. See the
+[local checks](CONTRIBUTING.md#local-checks) for the full verification steps.
+
+### Continuous integration
+
+See the [CI test matrix and README smoke checks](CONTRIBUTING.md#continuous-integration).
+
+### Publishing
+
+See the [signing setup and release checklist](CONTRIBUTING.md#publishing-maintainers).
 
 ## License
 
