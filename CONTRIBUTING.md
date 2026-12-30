@@ -68,9 +68,10 @@ try {
   55 (Java 11) or lower. It checks the library's module descriptor and skips dependency
   module descriptors. Multi-release overrides above Java 11 are skipped.
 - It compiles the first [Usage example](README.md#usage) with `javac --release 11`, runs
-  it in headless mode, and checks the DOCX main document's content type and package
-  relationship. The body must contain one plain paragraph reading `Hello, world!`
-  and may end with section properties.
+  it in headless mode, and checks the DOCX content types, package relationships and
+  internal targets. The body must contain one plain paragraph reading `Hello, world!`
+  and may end with page layout properties. If a text node starts or ends with a space,
+  use `xml:space="preserve"`.
 
 ## Continuous integration
 
@@ -90,9 +91,13 @@ For local checks, supply `RELEASE_TAG` and `RELEASE_TAG_DATE` together or leave 
 | Java 25 | JDK 25 | Full suite | Skipped |
 
 CI compiles the example with `javac`. It does not exercise the Maven or Gradle launch commands.
-If DOCX validation fails, check the job's test reports artifact for `failed-readme-output.docx`.
-Each smoke run clears the previous copy from the Maven build directory. To locate that
-directory, run `python3 scripts/readme_smoke.py --build-directory`.
+If execution or DOCX validation fails after the example creates a file, look for
+`failed-readme-output.docx` in the job's test reports artifact. Each smoke run clears
+the default `target/` copy before reading the POM and the configured copy once its
+location is known. Run `python3 scripts/readme_smoke.py --build-directory` to print
+that location without deleting the file. Use a literal build directory or a path
+starting with `${project.basedir}/` or `${basedir}/`. Avoid artifact glob characters
+(`*`, `?`, `[`) in the path.
 
 ## README example conventions
 
@@ -103,8 +108,8 @@ under Usage in the default package with a public class named `Main`.
 Installation must contain exactly three fenced examples.
 
 - The `xml` block must contain a single `dependency` with only `groupId`, `artifactId`, and
-  `version` children. Use literal coordinates and omit attributes, DOCTYPE declarations
-  and entity references.
+  `version` children. Use literal coordinates and omit attributes, XML declarations,
+  processing instructions, DOCTYPE declarations and entity references.
 - Both Gradle examples must contain only `repositories { mavenCentral() }` followed by
   `dependencies { ... }`. Keep the exact declaration and quotes for each DSL.
   - In `groovy`, use `implementation 'group:artifact:version'`.
@@ -112,8 +117,10 @@ Installation must contain exactly three fenced examples.
 
 All three examples must use the POM's `groupId` and `artifactId`. List changelog versions
 once each in descending numeric order as `## X.Y.Z — YYYY-MM-DD` using the UTC tag date.
-Use `Unreleased` instead of a date for pending changes and place those headings before
-all dated releases. Omit leading zeros and future dates.
+For pending changes, put a single `## Unreleased` heading before all dated releases.
+Use this form on maintenance branches where a higher version has already shipped.
+A versioned heading like `## 2.4.0 — Unreleased` also works if it preserves descending
+order and precedes every dated release. Omit leading zeros and future dates.
 
 The README must use the highest dated version in the POM's `X.Y` series. The POM version
 must match it or be a newer `X.Y.Z-SNAPSHOT`. For a new series, the snapshot must follow

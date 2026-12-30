@@ -2,7 +2,9 @@ from contextlib import contextmanager
 from io import BytesIO, StringIO
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -132,6 +134,11 @@ class InstallationTest(unittest.TestCase):
             with self.subTest(doctype=doctype), self.assertRaisesRegex(RuntimeError, "DOCTYPE"):
                 self.check(README.replace("<dependency>", doctype + "\n<dependency>"))
 
+    def test_maven_xml_declaration_and_processing_instructions(self):
+        for instruction in ('<?xml version="1.0"?>', '<?example value?>'):
+            with self.subTest(instruction=instruction), self.assertRaisesRegex(RuntimeError, "XML declaration"):
+                self.check(README.replace("<dependency>", instruction + "\n<dependency>"))
+
     def test_maven_entity_references(self):
         for reference in ("&#108;ib", "&#x6c;ib", "&id;"):
             with self.subTest(reference=reference), self.assertRaisesRegex(RuntimeError, "entity"):
@@ -211,6 +218,7 @@ def archive(entries):
 PARAGRAPH = "<w:p><w:r><w:t>Hello, world!</w:t></w:r></w:p>"
 DOCX = {
     "[Content_Types].xml": """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
         <Override PartName="/word/document.xml"
             ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
     </Types>""",
@@ -253,26 +261,74 @@ class DocxTest(unittest.TestCase):
             with self.subTest(original=original), self.assertRaisesRegex(RuntimeError, "content type"):
                 self.check_change("[Content_Types].xml", original, replacement)
 
+    def test_relationship_content_type(self):
+        for original, replacement in (('Extension="rels"', 'Extension="xml"'),
+                                      ("relationships+xml", "wrong+xml")):
+            with self.subTest(original=original), self.assertRaisesRegex(RuntimeError, "rels content type"):
+                self.check_change("[Content_Types].xml", original, replacement)
+
+    def test_duplicate_parts(self):
+        for name in ("word/document.xml", "WORD/document.xml"):
+            with self.subTest(name=name):
+                docx = archive(DOCX)
+                with zipfile.ZipFile(docx, "a") as package:
+                    if name in DOCX:
+                        with self.assertWarns(UserWarning):
+                            package.writestr(name, DOCX["word/document.xml"])
+                    else:
+                        package.writestr(name, DOCX["word/document.xml"])
+                with self.assertRaisesRegex(RuntimeError, "Duplicate DOCX part"):
+                    check_docx(docx)
+
     def test_main_document_relationship(self):
         self.check_change("_rels/.rels", 'Target="word', 'TargetMode="Internal" Target="/word')
-        for original, replacement in (("word/document.xml", "word/other.xml"),
+        for original, replacement in (("word/document.xml", "[Content_Types].xml"),
                                       ('/officeDocument"', '/styles"'),
                                       ("<Relationship ", '<Relationship TargetMode="External" '),
-                                      ('Id="rId1"', "")):
-            with self.subTest(original=original), self.assertRaisesRegex(RuntimeError, "relationship"):
+                                      ('Id="rId1"', ""), ('Id="rId1"', 'Id="  "')):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(RuntimeError, "relationship"):
                 self.check_change("_rels/.rels", original, replacement)
 
+    def test_document_relationships(self):
+        name = "word/_rels/document.xml.rels"
+        rels = DOCX["_rels/.rels"].replace("word/document.xml", "styles.xml").replace('/officeDocument"', '/styles"')
+        types = DOCX["[Content_Types].xml"].replace(
+            "</Types>", '<Override PartName="/word/styles.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')
+        parts = {**DOCX, "[Content_Types].xml": types, name: rels, "word/styles.xml": "<styles/>"}
+        check_docx(archive(parts))
+        for invalid, error in (("<broken", "document.xml.rels"),
+                               (rels.replace("<Relationship ", "<Other "), "Invalid DOCX relationship"),
+                               (rels.replace("Type=", "Other="), "Invalid DOCX relationship"),
+                               (rels.replace("styles.xml", " "), "Missing relationship target"),
+                               (rels.replace("styles.xml", "missing.xml"), "missing.xml"),
+                               (rels.replace("rId1", " "), "relationship Id"),
+                               (rels.replace('Target="styles.xml"', 'TargetMode="Bad" Target="styles.xml"'),
+                                "TargetMode")):
+            with self.subTest(error=error), self.assertRaisesRegex(RuntimeError, error):
+                check_docx(archive({**parts, name: invalid}))
+        root = ET.fromstring(rels)
+        root.append(root[0])
+        with self.assertRaisesRegex(RuntimeError, "relationship Id"):
+            check_docx(archive({**parts, name: ET.tostring(root)}))
+
     def test_duplicate_registrations(self):
-        for part, error in (("[Content_Types].xml", "content type"), ("_rels/.rels", "relationship")):
+        for part, index, error in (("[Content_Types].xml", 0, "rels content type"),
+                                   ("[Content_Types].xml", 1, "main document content type"),
+                                   ("_rels/.rels", 0, "relationship")):
             root = ET.fromstring(DOCX[part])
-            root.append(root[0])
-            with self.subTest(part=part), self.assertRaisesRegex(RuntimeError, error):
+            copy = ET.fromstring(ET.tostring(root[index]))
+            if part == "_rels/.rels":
+                copy.set("Id", "rId2")
+            root.append(copy)
+            with self.subTest(part=part, index=index), self.assertRaisesRegex(RuntimeError, error):
                 check_docx(archive({**DOCX, part: ET.tostring(root)}))
 
     def test_docx_content(self):
         check_docx(archive(DOCX))
         self.check_change("word/document.xml", PARAGRAPH, PARAGRAPH + "<w:sectPr/>")
-        self.check_change("word/document.xml", "Hello, world!", "Hello, </w:t></w:r><w:r><w:t>world!")
+        self.check_change("word/document.xml", "<w:t>Hello, world!",
+                          '<w:t xml:space="preserve">Hello, </w:t></w:r><w:r><w:t>world!')
         with self.assertRaisesRegex(RuntimeError, "Unexpected DOCX text"):
             self.check_change("word/document.xml", PARAGRAPH, "<w:p/>")
         for extra in (PARAGRAPH, "<w:tbl/>", "<w:sdt/>", f"<w:tbl>{PARAGRAPH}</w:tbl>"):
@@ -283,11 +339,25 @@ class DocxTest(unittest.TestCase):
 
     def test_unexpected_document_content(self):
         for tag, extra in (("</w:document>", "<w:body/>"), ("</w:p>", "<w:hyperlink/>"),
+                           ("<w:r>", "<w:pPr/>"), ("<w:t>", "<w:rPr/>"),
                            ("</w:r>", "<w:drawing/>"), ("</w:r>", "<w:br/>"),
                            ("</w:r>", "<w:tab/>"), ("</w:t>", "<w:br/>"),
                            ("</w:r>", "stray text"), ("<w:r>", "stray text"), ("<w:p>", "stray text")):
             with self.subTest(tag=tag, extra=extra), self.assertRaisesRegex(RuntimeError, "Unexpected DOCX"):
                 self.check_change("word/document.xml", tag, extra + tag)
+
+    def test_split_text_requires_preserved_spaces(self):
+        for split in ("Hello, </w:t><w:t>world!", "Hello,</w:t><w:t> world!",
+                      'Hello,</w:t><w:t xml:space="default"> world!'):
+            with self.subTest(split=split), self.assertRaisesRegex(RuntimeError, "xml:space"):
+                self.check_change("word/document.xml", "Hello, world!", split)
+
+    def test_section_layout_only(self):
+        layout = "<w:pgSz/><w:pgMar/><w:cols><w:col/></w:cols><w:docGrid/>"
+        self.check_change("word/document.xml", PARAGRAPH, PARAGRAPH + f"<w:sectPr>{layout}</w:sectPr>")
+        for extra in ("<w:headerReference/>", "<w:drawing/>", "<w:pgSz><w:br/></w:pgSz>"):
+            with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, "Unexpected DOCX"):
+                self.check_change("word/document.xml", PARAGRAPH, PARAGRAPH + f"<w:sectPr>{extra}</w:sectPr>")
 
 
 class ArtifactTest(unittest.TestCase):
@@ -301,6 +371,8 @@ class ArtifactTest(unittest.TestCase):
             check_bytecode(archive({"B.class": header[:7] + b"="}))
 
     def test_java_11_overrides_and_module_descriptors(self):
+        check_bytecode(archive({"A.class": bytes.fromhex("cafebabe00000037"),
+                                "META-INF/versions/12/module-info.class": b""}), require_classes=True)
         with self.assertRaisesRegex(RuntimeError, "No base classes"):
             check_bytecode(archive({"module-info.class": bytes.fromhex("cafebabe00000037")}), True)
         for version in (9, 10, 11):
@@ -313,9 +385,54 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(root / "target", build_directory(root, ET.fromstring("<project/>")))
         pom = ET.fromstring("<project><build><directory> out </directory></build></project>")
         self.assertEqual(root / "out", build_directory(root, pom))
-        pom.find("build/directory").text = "${project.basedir}/out"
+        for base in ("${project.basedir}", "${basedir}"):
+            pom.find("build/directory").text = base + "/out"
+            self.assertEqual(root / "out", build_directory(root, pom))
+        pom.find("build/directory").text = "${unknown}/out"
         with self.assertRaisesRegex(RuntimeError, "literal Maven"):
             build_directory(root, pom)
+
+    def test_build_directory_cannot_be_an_artifact_glob(self):
+        for directory in ("out*", "out?", "out[1]"):
+            pom = ET.fromstring(f"<project><build><directory>{directory}</directory></build></project>")
+            with self.subTest(directory=directory), self.assertRaisesRegex(RuntimeError, "glob"):
+                build_directory(Path("repo"), pom)
+
+    def test_build_directory_cli_and_normal_run(self):
+        build = "<build><directory>${project.basedir}/my output</directory></build>"
+        with smoke_project(build) as root:
+            script = root / "scripts/readme_smoke.py"
+            script.parent.mkdir()
+            shutil.copyfile(Path(__file__).with_name("readme_smoke.py"), script)
+            diagnostic = root / "my output/failed-readme-output.docx"
+            diagnostic.parent.mkdir()
+            diagnostic.touch()
+            command = [sys.executable, str(script)]
+            env = dict(os.environ, EXPECTED_JAVA="11", RELEASE_TAG="", RELEASE_TAG_DATE="")
+            info = subprocess.run(command + ["--build-directory"], capture_output=True, text=True, env=env)
+            self.assertEqual(0, info.returncode, info.stderr)
+            self.assertEqual(str(diagnostic.parent), info.stdout.strip())
+            self.assertTrue(diagnostic.exists())
+            result = subprocess.run(command, capture_output=True, text=True, env=env)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("Generate the runtime classpath", result.stderr)
+            self.assertFalse(diagnostic.exists())
+
+    def test_stale_default_diagnostic_removed_when_build_directory_unknown(self):
+        for content, error in (("<invalid", ET.ParseError), (None, FileNotFoundError),
+                               ("<project><build><directory>${unknown}</directory></build></project>", RuntimeError)):
+            with self.subTest(content=content), smoke_project() as root:
+                pom = root / "pom.xml"
+                if content is None:
+                    pom.unlink()
+                else:
+                    pom.write_text(content, encoding="utf-8")
+                diagnostic = root / "target/failed-readme-output.docx"
+                diagnostic.parent.mkdir()
+                diagnostic.touch()
+                with self.assertRaises(error):
+                    main()
+                self.assertFalse(diagnostic.exists())
 
     @patch.dict(os.environ, clear=True)
     def test_stale_diagnostic_removed_before_pom_checks(self):
@@ -349,17 +466,25 @@ class ArtifactTest(unittest.TestCase):
             (directory / "custom.jar").write_bytes(archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
             (directory / "runtime-classpath.txt").touch()
 
-            invalid = archive({"word/document.xml": DOCX["word/document.xml"]}).getvalue()
-
             def generate_output(command, **kwargs):
                 if command[-1] == "Main":
                     self.assertFalse(diagnostic.exists())
-                    (Path(kwargs["cwd"]) / "output.docx").write_bytes(invalid)
+                    (Path(kwargs["cwd"]) / "output.docx").write_bytes(output)
+                    if failure:
+                        raise failure
 
             run.side_effect = generate_output
-            with self.assertRaisesRegex(RuntimeError, "Content_Types"):
-                main()
-            self.assertEqual(invalid, diagnostic.read_bytes())
+            incomplete = archive({"word/document.xml": DOCX["word/document.xml"]}).getvalue()
+            for output, failure, error in ((incomplete, None, RuntimeError),
+                                           (b"not a zip", None, zipfile.BadZipFile),
+                                           (b"crash", subprocess.CalledProcessError(1, "java"),
+                                            subprocess.CalledProcessError),
+                                           (b"timeout", subprocess.TimeoutExpired("java", 300),
+                                            subprocess.TimeoutExpired)):
+                with self.subTest(error=error):
+                    with self.assertRaises(error):
+                        main()
+                    self.assertEqual(output, diagnostic.read_bytes())
             run.side_effect = None
             with self.assertRaisesRegex(RuntimeError, "did not create"):
                 main()
@@ -452,6 +577,28 @@ class RuntimeJarsTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_maintenance_unreleased_heading(self):
+        newest = "## 3.0.0 — 2025-02-01\n"
+        previous = "## 2.3.1 — 2025-01-01"
+        pending = "## 2.3.2 — Unreleased\n"
+        self.assertEqual("2.3.1", release_version("## Unreleased\n" + newest + previous, "2.3.2-SNAPSHOT"))
+        for log in (newest + pending + previous, pending + newest + previous):
+            with self.subTest(log=log), self.assertRaisesRegex(RuntimeError, "## Unreleased"):
+                release_version(log, "2.3.2-SNAPSHOT")
+
+    def test_reject_wrong_unreleased_heading_styles(self):
+        for heading in ("# Unreleased", "### Unreleased", "#### [Unreleased]", "Unreleased\n---",
+                        "[Unreleased]\n==="):
+            with self.subTest(heading=heading), self.assertRaisesRegex(RuntimeError, "## Unreleased"):
+                release_version(CHANGELOG + heading, "2.10.0")
+        for hidden in ("~~~\n### Unreleased\n~~~", "<!--\nUnreleased\n---\n-->"):
+            self.assertEqual("2.10.0", release_version(CHANGELOG + hidden, "2.10.0"))
+
+    def test_duplicate_standalone_unreleased(self):
+        for second in ("Unreleased", "[Unreleased]"):
+            with self.subTest(second=second), self.assertRaisesRegex(RuntimeError, "one .*Unreleased"):
+                release_version(f"## Unreleased\n## {second}\n" + CHANGELOG, "2.10.0")
+
     def test_unreleased_must_precede_all_dated_releases(self):
         dated = "## 2.10.0 — 2026-02-01\n"
         for heading in ("Unreleased", "[Unreleased]", "2.9.0 — Unreleased", "[v2.9.0] - Unreleased"):
