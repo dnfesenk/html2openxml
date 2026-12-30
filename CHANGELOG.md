@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- The built-in converter renders table cells independently without copying all preceding
+  document blocks for each cell. Custom handlers in a cell see a temporary document body.
+  Converter subclasses retain the previous per-cell copy for compatibility with overrides.
+
 ### Fixed
 
 - Custom handlers that query the document with XPath now preserve hyperlink boundaries,

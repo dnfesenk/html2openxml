@@ -356,6 +356,17 @@ once with the `TextNode` containing `Hello`.
 Handlers that need inherited properties can override `handleTag(Node, List<Node>, WordprocessingMLPackage)`;
 the source elements are provided from outermost to innermost.
 
+Inside a table cell, use the supplied package to get the main part and its current content.
+The built-in converter gives custom handlers a temporary document body containing only that
+cell's blocks. Direct writes, `RunUtils` calls and nested conversions on the same package
+all contribute to the cell. Avoid caching the body or its content across handler calls.
+Changes to the temporary document background and section settings are discarded. Avoid
+editing live sections through the shared document model or replacing the main part.
+
+If a cell handler throws, the converter restores the enclosing body and leaves the unfinished
+table out. Styles, numbering, images and relationships already added to the package can remain.
+Those images still count toward the document limit.
+
 A docx4j XPath query can rebuild the JAXB document tree. After a query, retrieve the current
 paragraph or run again before writing to it. You can append blocks at the end. If a handler
 uses XPath in a link or list item, avoid inserting blocks before existing ones, removing blocks

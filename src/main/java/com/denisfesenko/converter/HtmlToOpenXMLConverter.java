@@ -15,6 +15,7 @@ import com.denisfesenko.handler.UnderlineHandler;
 import com.denisfesenko.handler.SubHandler;
 import com.denisfesenko.handler.SupHandler;
 import com.denisfesenko.handler.TableHandler;
+import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
@@ -116,6 +117,11 @@ public class HtmlToOpenXMLConverter {
      * @return The modified WordprocessingMLPackage containing the converted content from the input HTML.
      */
     public WordprocessingMLPackage convert(String html, WordprocessingMLPackage wordMLPackage) {
+        var cell = ConversionOutput.pendingCell(wordMLPackage);
+        if (cell != null) {
+            ConverterUtils.replaceListContent(cell.getContent(), renderBlocks(html, wordMLPackage));
+            return wordMLPackage;
+        }
         Document document = Jsoup.parseBodyFragment(html);
         try (var output = ConversionOutput.appendTo(wordMLPackage)) {
             traverseDocument(document, output);
@@ -124,14 +130,14 @@ public class HtmlToOpenXMLConverter {
     }
 
     /**
-     * Renders independent blocks for future table cell conversion (#29). Styles, numbering,
+     * Renders independent blocks for a table cell. Styles, numbering,
      * images and relationships belong to the supplied package. On failure these resources
      * can remain, and embedded images still count towards the document image limit.
      * Discard the package if rollback is required. The result can be empty or end with a table.
      * A cell renderer must supply a trailing paragraph when needed. After XPath queries a table
      * can be wrapped in a {@code JAXBElement}. Use {@code XmlUtils.unwrap} before checking its type.
      *
-     * <p>Custom handlers and table conversion see only the fragment in the main part.
+     * <p>Custom handlers see only the fragment in the main part.
      * A replacement body supplies the new blocks on success. Changes to the temporary document
      * background and its copied first-section settings are discarded. The shared document model
      * can expose live sections of the original document. Handlers must not edit them.
@@ -196,13 +202,11 @@ public class HtmlToOpenXMLConverter {
             }
 
             private void invoke(Node node, TagHandler handler) {
-                boolean custom = customTags.contains(node.nodeName());
-                // TableHandler still assembles cells through the main part until #29.
-                if (!custom && !(handler instanceof TableHandler)) {
+                if (!customTags.contains(node.nodeName())) {
                     handleTag(node, handler);
                     return;
                 }
-                var before = custom && pendingListItem != null ? output.position() : null;
+                var before = pendingListItem != null ? output.position() : null;
                 output.withHandlerBody(() -> handleTag(node, handler));
                 if (before == null) return;
                 P current = output.lastParagraph();

@@ -9,12 +9,13 @@ import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.Body;
 import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
+import org.docx4j.wml.Tc;
 
 import java.util.List;
 
 /** One traversal's block destination. Parts and relationships always belong to the supplied package. */
 final class ConversionOutput implements ContentAccessor, AutoCloseable {
-    // Keep this key in sync with RunUtils.OUTPUT_KEY. The bridge is suspended
+    // Keep this key in sync with RunUtils and TableHandler. The bridge is suspended
     // during direct package writes, so a custom handler cannot redirect subsequent output.
     private static final String KEY = RunUtils.class.getName() + ".output";
 
@@ -22,6 +23,11 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
     private final Body detached;
     private final Object previous;
     private Object detachedTree;
+
+    static Tc pendingCell(WordprocessingMLPackage wordPackage) {
+        Object output = wordPackage == null ? null : wordPackage.getUserData(KEY);
+        return output instanceof Tc ? (Tc) output : null;
+    }
 
     static ConversionOutput appendTo(WordprocessingMLPackage wordPackage) {
         return new ConversionOutput(wordPackage, null);

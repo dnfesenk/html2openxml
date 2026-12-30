@@ -48,6 +48,37 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void failedNestedTableRestoresTheEnclosingCellAndDocument() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var original = main.getJaxbElement();
+        var prefix = main.getContent().get(0);
+        var failure = new IllegalStateException("cell failure");
+        var inner = withMarker(pkg -> {
+            assertEquals("partial", TextUtils.getText(main.getJaxbElement()));
+            main.setJaxbElement(RunUtils.getObjectFactory().createDocument());
+            main.addParagraphOfText("discard");
+            throw failure;
+        });
+        String nested = "<table><tr><td>partial<marker></marker></td></tr></table>";
+        var outer = withMarker(pkg -> {
+            assertEquals(List.of(prefix), original.getBody().getContent());
+            var cell = main.getJaxbElement();
+            var run = RunUtils.getCurrentRun(pkg);
+            assertSame(failure, assertThrows(IllegalStateException.class, () -> inner.convert(nested, pkg)));
+            assertSame(cell, main.getJaxbElement());
+            assertSame(run, RunUtils.getCurrentRun(pkg));
+            inner.convert("-recovered", pkg);
+        });
+
+        outer.convert("<table><tr><td>before<marker></marker>after</td><td>next</td></tr></table>", target);
+        assertSame(original, main.getJaxbElement());
+        assertSame(prefix, main.getContent().get(0));
+        assertEquals(2, main.getContent().size());
+        assertEquals("before-recoveredafternext", TextUtils.getText(main.getContent().get(1)));
+    }
+
+    @Test
     void ignoredImageRemovesOnlyTheSpeculativeFragmentParagraph() throws Exception {
         var target = converter.convert("<p>one</p><p>two</p><p></p>");
         var original = List.copyOf(target.getMainDocumentPart().getContent());

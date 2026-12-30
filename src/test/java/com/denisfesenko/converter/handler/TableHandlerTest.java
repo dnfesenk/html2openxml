@@ -4,6 +4,7 @@ import com.denisfesenko.converter.HtmlToOpenXMLConverter;
 import com.denisfesenko.core.TagHandler;
 import com.denisfesenko.handler.TableHandler;
 import com.denisfesenko.util.RunUtils;
+import org.docx4j.TextUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
@@ -18,12 +19,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TableHandlerTest {
@@ -104,6 +109,41 @@ class TableHandlerTest {
         assertEquals(2, calls.get());
         String xml = XmlUtils.marshaltoString(document.getMainDocumentPart().getJaxbElement(), true, false);
         assertTrue(xml.contains("inner"));
+    }
+
+    @Test
+    void converterOverrideCanWriteAroundCellContentAndRecoverFromFailure() {
+        var main = wordMLPackage.getMainDocumentPart();
+        var prefix = main.addParagraphOfText("prefix");
+        var original = main.getJaxbElement();
+        var calls = new ArrayList<String>();
+        var failure = new IllegalArgumentException("cell failure");
+        var custom = new HtmlToOpenXMLConverter() {
+            @Override
+            public WordprocessingMLPackage convert(String html, WordprocessingMLPackage target) {
+                if (html.startsWith("<table>")) return super.convert(html, target);
+                calls.add(html);
+                assertSame(wordMLPackage, target);
+                assertTrue(main.getContent().isEmpty());
+                main.addParagraphOfText("[");
+                super.convert(html, target);
+                if ("fail".equals(html)) {
+                    main.setJaxbElement(RunUtils.getObjectFactory().createDocument());
+                    throw failure;
+                }
+                main.addParagraphOfText("]");
+                return target;
+            }
+        };
+
+        assertSame(failure, assertThrows(IllegalArgumentException.class, () ->
+                custom.convert("<table><tr><td>fail</td></tr></table>", wordMLPackage)));
+        assertSame(original, main.getJaxbElement());
+        assertEquals(List.of(prefix), main.getContent());
+        custom.convert("<table><tr><td>one</td><td>two</td></tr></table>", wordMLPackage);
+        assertEquals(List.of("fail", "one", "two"), calls);
+        assertSame(prefix, main.getContent().get(0));
+        assertEquals("[one][two]", TextUtils.getText(main.getContent().get(1)));
     }
 
     @Test
