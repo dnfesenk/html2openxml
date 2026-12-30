@@ -100,6 +100,8 @@ def release_version(changelog, version, tag_date=None):
         if unreleased and (level != "##" or releases):
             raise RuntimeError("Use ## Unreleased before all dated releases")
         if level != "##":
+            if match:
+                raise RuntimeError(f"Use ## for dated changelog headings: {title}")
             continue
         if standalone:
             if seen_standalone:
@@ -241,12 +243,18 @@ def runtime_jars(jar, classpath_file):
     return jars
 
 
-def docx_part(archive, name, root_tag):
+class DocxTreeBuilder(ET.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        # Stop before entity expansion, regardless of the XML encoding.
+        raise ET.ParseError("DOCTYPE is not allowed in DOCX parts")
+
+
+def docx_part(archive, name, root_tag=None):
     try:
-        root = ET.fromstring(archive.read(name))
-    except (KeyError, ET.ParseError) as error:
+        root = ET.fromstring(archive.read(name), parser=ET.XMLParser(target=DocxTreeBuilder()))
+    except (ET.ParseError, LookupError, ValueError) as error:
         raise RuntimeError(f"Cannot read DOCX part {name}: {error}") from error
-    if root.tag != root_tag:
+    if root_tag is not None and root.tag != root_tag:
         raise RuntimeError(f"Unexpected root element in DOCX part {name}: {root.tag}")
     return root
 
@@ -284,20 +292,50 @@ def check_relationships(archive, parts):
         raise RuntimeError("Expected one internal officeDocument relationship to word/document.xml in _rels/.rels")
 
 
+def check_content_types(archive, parts):
+    types = docx_part(archive, "[Content_Types].xml", CONTENT_TYPES + "Types")
+    defaults = {}
+    overrides = {}
+    for node in types.findall(CONTENT_TYPES + "Default"):
+        extension = node.get("Extension", "").strip().lower()
+        if not extension or extension in defaults:
+            raise RuntimeError(f"Missing or duplicate content type extension: {extension!r}")
+        defaults[extension] = node.get("ContentType", "").strip()
+    for node in types.findall(CONTENT_TYPES + "Override"):
+        path = node.get("PartName", "")
+        if not path.startswith("/") or path[1:] not in parts:
+            raise RuntimeError(f"DOCX content type override names a missing part: {path}")
+        if path in overrides:
+            raise RuntimeError(f"Duplicate DOCX content type override for {path}")
+        overrides[path] = node.get("ContentType", "").strip()
+
+    if defaults.get("rels") != RELS_TYPE:
+        raise RuntimeError("Expected one default .rels content type in [Content_Types].xml")
+    if overrides.get("/word/document.xml") != MAIN_TYPE:
+        raise RuntimeError("Expected one DOCX main document content type for /word/document.xml")
+
+    for name in sorted(parts):
+        _, dot, suffix = posixpath.basename(name).rpartition(".")
+        extension = suffix.lower() if dot else ""
+        content_type = overrides.get("/" + name, defaults.get(extension))
+        if not content_type:
+            raise RuntimeError(f"Missing DOCX content type for {name}")
+        # Relationships and the main document have their own structural checks.
+        media_type = content_type.partition(";")[0].strip().lower()
+        if extension == "rels":
+            if content_type != RELS_TYPE:
+                raise RuntimeError(f"Invalid .rels content type for {name}")
+        elif name != "word/document.xml" and (extension == "xml" or media_type.endswith(("+xml", "/xml"))):
+            docx_part(archive, name)
+
+
 def check_docx_package(archive):
     names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
     if len({name.casefold() for name in names}) != len(names):
         raise RuntimeError("Duplicate DOCX part name")
-    types = docx_part(archive, "[Content_Types].xml", CONTENT_TYPES + "Types")
-    defaults = [node.get("ContentType") for node in types.findall(CONTENT_TYPES + "Default")
-                if node.get("Extension", "").lower() == "rels"]
-    if defaults != [RELS_TYPE]:
-        raise RuntimeError("Expected one default .rels content type in [Content_Types].xml")
-    overrides = [node.get("ContentType") for node in types.findall(CONTENT_TYPES + "Override")
-                 if node.get("PartName") == "/word/document.xml"]
-    if overrides != [MAIN_TYPE]:
-        raise RuntimeError("Expected one DOCX main document content type for /word/document.xml")
-    check_relationships(archive, set(names))
+    parts = set(names) - {"[Content_Types].xml"}
+    check_content_types(archive, parts)
+    check_relationships(archive, parts)
 
 
 def check_docx(path):
@@ -396,7 +434,7 @@ def build_directory(root, pom):
         raise RuntimeError("Expected a nonempty, single-line Maven build directory")
     if any(char in build for char in "*?["):
         raise RuntimeError("Maven build directory must not contain artifact glob characters (* ? [)")
-    return root / build
+    return Path(os.path.normpath(root / build))
 
 
 def main(show_build_directory=False):

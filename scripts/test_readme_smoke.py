@@ -161,6 +161,12 @@ class InstallationTest(unittest.TestCase):
             with self.subTest(info=info), self.assertRaisesRegex(RuntimeError, "Expected exactly one"):
                 self.check(README.replace("## Usage", f"  ~~~{info}\nexample:lib:1\n  ~~~"))
 
+    def test_readme_subheadings_do_not_end_usage(self):
+        for heading in ("### Example", "Example\n---", "Example\n==="):
+            with self.subTest(heading=heading):
+                readme = f"## Usage\n{heading}\n```java\nexample\n```"
+                self.assertEqual([("java", "example\n")], fenced_blocks(readme, "Usage"))
+
     def test_headings_inside_fences(self):
         text = "~~~sh\n## Usage\n~~~\n## Usage  \n  ```JAVA {title=test}\n## text\n  ```"
         self.assertEqual([("java", "## text\n")], fenced_blocks(text, "Usage"))
@@ -232,6 +238,15 @@ DOCX = {
 }
 
 
+def docx_with_styles():
+    types = DOCX["[Content_Types].xml"].replace(
+        "</Types>", '<Override PartName="/word/styles.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')
+    rels = DOCX["_rels/.rels"].replace("word/document.xml", "styles.xml").replace('/officeDocument"', '/styles"')
+    return {**DOCX, "[Content_Types].xml": types, "word/_rels/document.xml.rels": rels,
+            "word/styles.xml": '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'}
+
+
 class DocxTest(unittest.TestCase):
     def check_change(self, part, original, replacement):
         self.assertIn(original, DOCX[part])
@@ -260,12 +275,69 @@ class DocxTest(unittest.TestCase):
                                       ("<Override ", "<Default ")):
             with self.subTest(original=original), self.assertRaisesRegex(RuntimeError, "content type"):
                 self.check_change("[Content_Types].xml", original, replacement)
+        with self.assertRaisesRegex(RuntimeError, "main document content type"):
+            self.check_change("[Content_Types].xml", '<Override PartName="/word/document.xml"',
+                              '<Default Extension="xml"')
 
     def test_relationship_content_type(self):
         for original, replacement in (('Extension="rels"', 'Extension="xml"'),
                                       ("relationships+xml", "wrong+xml")):
             with self.subTest(original=original), self.assertRaisesRegex(RuntimeError, "rels content type"):
                 self.check_change("[Content_Types].xml", original, replacement)
+        override = '<Override PartName="/_rels/.rels" ContentType="application/xml"/>'
+        with self.assertRaisesRegex(RuntimeError, "Invalid .rels content type"):
+            self.check_change("[Content_Types].xml", "</Types>", override + "</Types>")
+
+    def test_all_parts_need_a_content_type(self):
+        parts = docx_with_styles()
+        types = DOCX["[Content_Types].xml"]
+        for declaration in ("", '<Default Extension="bin" ContentType="application/octet-stream"/>',
+                            '<Override PartName="/word/styles.xml" ContentType=" "/>'):
+            with self.subTest(declaration=declaration):
+                parts["[Content_Types].xml"] = types.replace("</Types>", declaration + "</Types>")
+                with self.assertRaisesRegex(RuntimeError, "content type.*styles.xml"):
+                    check_docx(archive(parts))
+        parts["[Content_Types].xml"] = types.replace(
+            "</Types>", '<Default Extension="XML" ContentType="application/xml"/></Types>')
+        check_docx(archive(parts))
+
+    def test_xml_and_binary_parts_without_xml_extension(self):
+        parts = {**DOCX, "word/data.bin": b"\xff\x00"}
+        for content_type in ("application/octet-stream", "application/xml", "application/example+xml",
+                             "application/xml; charset=utf-8"):
+            entry = f'<Default Extension="bin" ContentType="{content_type}"/>'
+            parts["[Content_Types].xml"] = DOCX["[Content_Types].xml"].replace("</Types>", entry + "</Types>")
+            with self.subTest(content_type=content_type):
+                if content_type == "application/octet-stream":
+                    check_docx(archive(parts))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Cannot read DOCX part word/data.bin"):
+                        check_docx(archive(parts))
+
+    def test_invalid_content_type_registrations(self):
+        for extra, error in (
+            ('<Default Extension=" " ContentType="application/xml"/>', "content type extension"),
+            ('<Override PartName="/word/missing.xml" ContentType="application/xml"/>', "missing.xml"),
+            ('<Override PartName="word/document.xml" ContentType="application/xml"/>', "missing part"),
+        ):
+            with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, error):
+                self.check_change("[Content_Types].xml", "</Types>", extra + "</Types>")
+
+    def test_malformed_related_xml(self):
+        parts = docx_with_styles()
+        for xml in ("<broken", '<?xml version="1.0" encoding="unknown-encoding"?><styles/>'):
+            with self.subTest(xml=xml), self.assertRaisesRegex(RuntimeError, "Cannot read DOCX part word/styles.xml"):
+                check_docx(archive({**parts, "word/styles.xml": xml}))
+
+    def test_docx_doctype(self):
+        parts = docx_with_styles()
+        declaration = '<!DOCTYPE w:document [<!ENTITY h "Hello, world!">]>'
+        xml = declaration + parts["word/document.xml"].replace("Hello, world!", "&h;")
+        for encoding in ("utf-8", "utf-16"):
+            with self.subTest(encoding=encoding), self.assertRaisesRegex(RuntimeError, "document.xml.*DOCTYPE"):
+                check_docx(archive({**parts, "word/document.xml": xml.encode(encoding)}))
+        with self.assertRaisesRegex(RuntimeError, "styles.xml.*DOCTYPE"):
+            check_docx(archive({**parts, "word/styles.xml": "<!DOCTYPE styles><styles/>"}))
 
     def test_duplicate_parts(self):
         for name in ("word/document.xml", "WORD/document.xml"):
@@ -282,7 +354,7 @@ class DocxTest(unittest.TestCase):
 
     def test_main_document_relationship(self):
         self.check_change("_rels/.rels", 'Target="word', 'TargetMode="Internal" Target="/word')
-        for original, replacement in (("word/document.xml", "[Content_Types].xml"),
+        for original, replacement in (("word/document.xml", "_rels/.rels"),
                                       ('/officeDocument"', '/styles"'),
                                       ("<Relationship ", '<Relationship TargetMode="External" '),
                                       ('Id="rId1"', ""), ('Id="rId1"', 'Id="  "')):
@@ -291,11 +363,8 @@ class DocxTest(unittest.TestCase):
 
     def test_document_relationships(self):
         name = "word/_rels/document.xml.rels"
-        rels = DOCX["_rels/.rels"].replace("word/document.xml", "styles.xml").replace('/officeDocument"', '/styles"')
-        types = DOCX["[Content_Types].xml"].replace(
-            "</Types>", '<Override PartName="/word/styles.xml" '
-            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')
-        parts = {**DOCX, "[Content_Types].xml": types, name: rels, "word/styles.xml": "<styles/>"}
+        parts = docx_with_styles()
+        rels = parts[name]
         check_docx(archive(parts))
         for invalid, error in (("<broken", "document.xml.rels"),
                                (rels.replace("<Relationship ", "<Other "), "Invalid DOCX relationship"),
@@ -313,8 +382,8 @@ class DocxTest(unittest.TestCase):
             check_docx(archive({**parts, name: ET.tostring(root)}))
 
     def test_duplicate_registrations(self):
-        for part, index, error in (("[Content_Types].xml", 0, "rels content type"),
-                                   ("[Content_Types].xml", 1, "main document content type"),
+        for part, index, error in (("[Content_Types].xml", 0, "duplicate content type extension.*rels"),
+                                   ("[Content_Types].xml", 1, "Duplicate DOCX content type override.*document.xml"),
                                    ("_rels/.rels", 0, "relationship")):
             root = ET.fromstring(DOCX[part])
             copy = ET.fromstring(ET.tostring(root[index]))
@@ -385,6 +454,8 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(root / "target", build_directory(root, ET.fromstring("<project/>")))
         pom = ET.fromstring("<project><build><directory> out </directory></build></project>")
         self.assertEqual(root / "out", build_directory(root, pom))
+        pom.find("build/directory").text = "../out"
+        self.assertEqual(Path("out"), build_directory(root, pom))
         for base in ("${project.basedir}", "${basedir}"):
             pom.find("build/directory").text = base + "/out"
             self.assertEqual(root / "out", build_directory(root, pom))
@@ -398,8 +469,17 @@ class ArtifactTest(unittest.TestCase):
             with self.subTest(directory=directory), self.assertRaisesRegex(RuntimeError, "glob"):
                 build_directory(Path("repo"), pom)
 
+    def test_directory_lookup_preserves_default_diagnostic(self):
+        with smoke_project() as root, patch("sys.stdout", new_callable=StringIO) as stdout:
+            diagnostic = root / "target/failed-readme-output.docx"
+            diagnostic.parent.mkdir()
+            diagnostic.write_bytes(b"failed DOCX")
+            main(show_build_directory=True)
+            self.assertEqual(str(diagnostic.parent), stdout.getvalue().strip())
+            self.assertEqual(b"failed DOCX", diagnostic.read_bytes())
+
     def test_build_directory_cli_and_normal_run(self):
-        build = "<build><directory>${project.basedir}/my output</directory></build>"
+        build = "<build><directory>${project.basedir}/build/../my output</directory></build>"
         with smoke_project(build) as root:
             script = root / "scripts/readme_smoke.py"
             script.parent.mkdir()
@@ -586,11 +666,17 @@ class ReleaseTest(unittest.TestCase):
             with self.subTest(log=log), self.assertRaisesRegex(RuntimeError, "## Unreleased"):
                 release_version(log, "2.3.2-SNAPSHOT")
 
+    def test_reject_wrong_dated_heading_styles(self):
+        for heading in ("# 3.0.0 — 2026-03-01", "### [v3.0.0] - 2026-03-01",
+                        "3.0.0 — 2026-03-01\n---", "3.0.0 — 2026-03-01\n==="):
+            with self.subTest(heading=heading), self.assertRaisesRegex(RuntimeError, "## .*3.0.0"):
+                release_version(f"{heading}\n## Unreleased\n## 2.10.0 — 2026-02-01", "2.10.0")
+
     def test_reject_wrong_unreleased_heading_styles(self):
         for heading in ("# Unreleased", "### Unreleased", "#### [Unreleased]", "Unreleased\n---",
-                        "[Unreleased]\n==="):
+                        "[Unreleased]\n===", "### 2.11.0 — Unreleased"):
             with self.subTest(heading=heading), self.assertRaisesRegex(RuntimeError, "## Unreleased"):
-                release_version(CHANGELOG + heading, "2.10.0")
+                release_version(f"{heading}\n## 2.10.0 — 2026-02-01", "2.10.0")
         for hidden in ("~~~\n### Unreleased\n~~~", "<!--\nUnreleased\n---\n-->"):
             self.assertEqual("2.10.0", release_version(CHANGELOG + hidden, "2.10.0"))
 

@@ -68,8 +68,9 @@ try {
   55 (Java 11) or lower. It checks the library's module descriptor and skips dependency
   module descriptors. Multi-release overrides above Java 11 are skipped.
 - It compiles the first [Usage example](README.md#usage) with `javac --release 11`, runs
-  it in headless mode, and checks the DOCX content types, package relationships and
-  internal targets. The body must contain one plain paragraph reading `Hello, world!`
+  it in headless mode, and checks the DOCX relationships and their internal targets.
+  Every part must have a content type. XML parts must be well-formed and omit DOCTYPE
+  declarations. The body must contain one plain paragraph reading `Hello, world!`
   and may end with page layout properties. If a text node starts or ends with a space,
   use `xml:space="preserve"`.
 
