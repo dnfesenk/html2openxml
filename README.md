@@ -366,21 +366,29 @@ Fetch the main part and its current content from the supplied package on each ca
 The built-in converter gives handlers a temporary body containing only the cell's blocks.
 Direct writes, `RunUtils` calls and nested conversions on that package contribute to the
 cell. Writing through a body or content list cached before conversion can put blocks in
-the document before the table instead.
+the document before the table instead. A content list obtained inside a built-in cell
+is detached after conversion. Adding blocks to it later has no effect on the document.
 
-Apply document-wide settings outside cell handlers. The temporary root starts without
-the document's background or `mc:Ignorable` value. Changes to those properties and to
-the copied section settings are discarded. Avoid editing live sections through the shared
-document model.
+The temporary document includes the background and `mc:Ignorable` value. The converter
+copies those properties back when the handler returns successfully. For layout, handlers
+see a copy of the **first section's** settings, even when the document has several sections.
+Edits to this copy are discarded. Make section changes outside cell handlers and avoid
+editing live sections through the shared document model.
 
 Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
 `convert` unchanged. This lets overrides write directly to the main part. Edits to the
-original document settings can persist, but edits to a replacement root or body, including
-one rebuilt by XPath, are lost when the converter restores the original.
+original document settings can persist. When the first section is defined in a preceding
+paragraph, overrides temporarily see a copy of that section in the body. Edits to this
+copy or to settings on a replacement tree, including one rebuilt by XPath, are discarded.
 
 Adding or replacing the main document part in a cell throws `IllegalStateException`.
 If the handler itself throws, its exception propagates. Discard the package after a main
 part replacement because restoring the original shortcut cannot undo relationship changes.
+
+Never clear the main document root with `setJaxbElement(null)`. Leaving it cleared,
+accessing blocks through `RunUtils` or starting another conversion while it is cleared raises
+`IllegalStateException`. Calling docx4j's `getContent()` directly on a cleared part can
+reload the saved document into the cell before the converter can detect the change.
 
 If a cell fails, the converter restores the enclosing body and omits the unfinished table.
 Content converted before the table in the same call remains. Styles, numbering, images
@@ -390,8 +398,22 @@ toward the document limit. Discard the package if you need a rollback.
 ### XPath queries
 
 Running a custom handler in a built-in table cell resets the docx4j XPath binder.
+A converter subclass can also reset it when a cell handler runs XPath for the first time.
 Even with `refreshXmlFirst=false`, the next query can invalidate references obtained
 before conversion. Edits through stale references can be lost.
+
+To edit the first paragraph after appending a table, use the paragraph returned by
+the new query. This example uses the converter registered above in a method that
+declares `throws Exception`.
+
+```java
+var document = converter.convert("<p>Summary</p>");
+converter.convert("<table><tr><td><custom-tag>cell</custom-tag></td></tr></table>", document);
+var main = document.getMainDocumentPart();
+var paragraphs = main.getJAXBNodesViaXPath("//w:p", false);
+var first = (org.docx4j.wml.P) paragraphs.get(0);
+first.getContent().addAll(main.createParagraphOfText(" (updated)").getContent());
+```
 
 A docx4j XPath query can rebuild the JAXB document tree. After a query, retrieve the current
 paragraph or run again before writing to it. You can append blocks at the end. If a handler

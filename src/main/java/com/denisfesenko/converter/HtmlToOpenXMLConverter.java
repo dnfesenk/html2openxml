@@ -120,6 +120,7 @@ public class HtmlToOpenXMLConverter {
      * @param html           The input HTML content as a string.
      * @param wordMLPackage  The WordprocessingMLPackage instance to populate with the converted content.
      * @return The modified WordprocessingMLPackage containing the converted content from the input HTML.
+     * @throws IllegalStateException if a cell callback replaces the main part or leaves its root cleared
      */
     public WordprocessingMLPackage convert(String html, WordprocessingMLPackage wordMLPackage) {
         // TableHandler temporarily puts a Tc under the RunUtils output key only
@@ -146,9 +147,10 @@ public class HtmlToOpenXMLConverter {
      * can be wrapped in a {@code JAXBElement}. Use {@code XmlUtils.unwrap} before checking its type.
      *
      * <p>Custom handlers see only the fragment in the main part.
-     * A replacement body supplies the new blocks on success. Changes to the temporary document
-     * background and its copied first-section settings are discarded. The shared document model
-     * can expose live sections of the original document. Handlers must not edit them.
+     * A replacement body supplies the new blocks on success. When TableHandler requests a cell,
+     * successful callbacks also update the document background and {@code mc:Ignorable}.
+     * Changes to the copy of the first section are discarded. The shared document model can
+     * expose live sections of the original document. Handlers must not edit them.
      * Adding or replacing the main part is unsupported. Discard the package if this happens,
      * because restoring the main part shortcut does not roll back parts or relationships.
      * Handlers that allocate identifiers such as bookmark IDs must account for the whole document.

@@ -15,8 +15,8 @@ import java.util.List;
 
 /** One traversal's block destination. Parts and relationships always belong to the supplied package. */
 final class ConversionOutput implements ContentAccessor, AutoCloseable {
-    // Keep this key in sync with RunUtils and TableHandler. The bridge is suspended
-    // during direct package writes, so a custom handler cannot redirect subsequent output.
+    // See RunUtils.OUTPUT_KEY and TableHandler. A Tc requests cell rendering,
+    // a ConversionOutput scopes traversal, and a MainDocumentPart scopes direct writes.
     private static final String KEY = RunUtils.class.getName() + ".output";
 
     final WordprocessingMLPackage wordPackage;
@@ -41,8 +41,9 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         this.wordPackage = wordPackage;
         this.detached = detached;
         previous = wordPackage == null ? null : wordPackage.getUserData(KEY);
-        // TableHandler installs the main part for a converter override. Keep it
-        // visible to nested appends so they can check the root after each handler.
+        // A cell handler or converter override can reenter after clearing the
+        // root. Check before traversal can trigger a reload from the saved DOCX.
+        if (previous instanceof MainDocumentPart) checkHandlerDocument((MainDocumentPart) previous);
         if (detached != null || (previous != null && !(previous instanceof MainDocumentPart))) {
             wordPackage.setUserData(KEY, this);
         }
@@ -137,7 +138,14 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
 
         var temporary = RunUtils.getObjectFactory().createDocument();
         temporary.setBody(detached);
-        wordPackage.setUserData(KEY, null);
+        // Preserve document-wide metadata for cell handlers without exposing
+        // the original background to in-place edits from a failing callback.
+        boolean cell = previous instanceof Tc;
+        if (cell) {
+            temporary.setIgnorable(original.getIgnorable());
+            if (original.getBackground() != null) temporary.setBackground(XmlUtils.deepCopy(original.getBackground()));
+        }
+        wordPackage.setUserData(KEY, main);
         try {
             // Setting the root also invalidates the XPath binder for the previous document.
             main.setJaxbElement(temporary);
@@ -149,15 +157,19 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
                 ConverterUtils.replaceListContent(detached.getContent(), content);
                 detachedTree = new Object();
             }
+            if (cell) {
+                var current = main.getJaxbElement();
+                original.setIgnorable(current.getIgnorable());
+                original.setBackground(current.getBackground());
+                if (original.getBackground() != null) original.getBackground().setParent(original);
+            }
         } finally {
             wordPackage.setUserData(KEY, this);
+            if (wordPackage.getMainDocumentPart() != main) wordPackage.setPartShortcut(main, Namespaces.DOCUMENT);
             main.setJaxbElement(original);
             // Returned blocks must not keep a temporary document alive through their parent chain.
             detached.setParent(null);
             detached.setSectPr(null);
-            if (wordPackage.getMainDocumentPart() != main) {
-                wordPackage.setPartShortcut(main, Namespaces.DOCUMENT);
-            }
             // docx4j refresh() replaces the section list. Only rescan the restored document
             // if the handler rebuilt the model against the temporary body.
             if (model.getSections() != sections) model.refresh();

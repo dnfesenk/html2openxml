@@ -3,6 +3,7 @@ package com.denisfesenko.util;
 import org.docx4j.XmlUtils;
 import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.WordprocessingML.StyleDefinitionsPart;
 import org.docx4j.wml.BooleanDefaultTrue;
 import org.docx4j.wml.ContentAccessor;
@@ -114,11 +115,16 @@ public final class RunUtils {
         return type == null ? "paragraph" : type;
     }
 
-    // Keep this key in sync with ConversionOutput.KEY in the converter package.
+    // Keep in sync with ConversionOutput and TableHandler. The value is a Tc
+    // awaiting conversion, the current ConversionOutput, or the MainDocumentPart
+    // exposed to a cell handler or converter override (including nested appends).
     private static final String OUTPUT_KEY = RunUtils.class.getName() + ".output";
 
     private static List<Object> blocks(WordprocessingMLPackage wordPackage) {
         Object output = wordPackage.getUserData(OUTPUT_KEY);
+        if (output instanceof MainDocumentPart && !((MainDocumentPart) output).isUnmarshalled()) {
+            throw new IllegalStateException("A handler cleared the document root");
+        }
         return output instanceof ContentAccessor ? ((ContentAccessor) output).getContent()
                 : wordPackage.getMainDocumentPart().getContent();
     }

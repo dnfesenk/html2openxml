@@ -6,6 +6,7 @@ import com.denisfesenko.util.CellWrapper;
 import com.denisfesenko.util.Constants;
 import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
+import org.docx4j.XmlUtils;
 import org.docx4j.model.table.TblFactory;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
@@ -39,7 +40,8 @@ public class TableHandler implements TagHandler {
      */
     public static final String INHERITED_STYLE_TAG = "html2openxml-inherited-style";
 
-    // Keep this key in sync with RunUtils and ConversionOutput.
+    // See RunUtils.OUTPUT_KEY and ConversionOutput. A Tc requests cell rendering,
+    // a ConversionOutput scopes traversal, and a MainDocumentPart scopes direct writes.
     private static final String OUTPUT_KEY = RunUtils.class.getName() + ".output";
 
     private static final int MAX_TABLE_GRID_CELLS = 100_000;
@@ -373,25 +375,31 @@ public class TableHandler implements TagHandler {
         var body = original.getBody();
         var model = target.getDocumentModel();
         var sections = model.getSections();
+        var last = body.getSectPr();
+        var first = sections.isEmpty() ? last : sections.get(0).getSectPr();
         var saved = new ArrayList<>(content);
         var previous = target.getUserData(OUTPUT_KEY);
         // Route RunUtils writes from the override to the cleared main part, even
         // when the enclosing table belongs to an isolated output.
         target.setUserData(OUTPUT_KEY, main);
         try {
+            // Clearing the prefix hides paragraph sections from a model refresh.
+            // Keep the original first page dimensions available to nested tables and images.
+            if (first != last) body.setSectPr(first == null ? null : XmlUtils.deepCopy(first));
             content.clear();
             converter.convert(html, target);
             if (target.getMainDocumentPart() != main) {
-                throw new IllegalStateException("A handler replaced the main document part. Discard the package.");
+                throw new IllegalStateException("A handler added or replaced the main document part. Discard the package.");
             }
             // getContent() can reload the saved document if the override cleared the root.
             if (!main.isUnmarshalled()) {
-                throw new IllegalStateException("A converter cleared the document root while rendering a cell");
+                throw new IllegalStateException("A handler cleared the document root");
             }
             ConverterUtils.replaceListContent(column.getContent(), main.getContent());
         } finally {
             target.setUserData(OUTPUT_KEY, previous);
             if (target.getMainDocumentPart() != main) target.setPartShortcut(main, Namespaces.DOCUMENT);
+            if (first != last) body.setSectPr(last);
             if (original.getBody() != body) original.setBody(body);
             if (!main.isUnmarshalled() || main.getJaxbElement() != original) main.setJaxbElement(original);
             ConverterUtils.replaceListContent(content, saved);
