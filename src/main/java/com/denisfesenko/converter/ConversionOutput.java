@@ -41,7 +41,11 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         this.wordPackage = wordPackage;
         this.detached = detached;
         previous = wordPackage == null ? null : wordPackage.getUserData(KEY);
-        if (detached != null || previous != null) wordPackage.setUserData(KEY, this);
+        // TableHandler installs the main part for a converter override. Keep it
+        // visible to nested appends so they can check the root after each handler.
+        if (detached != null || (previous != null && !(previous instanceof MainDocumentPart))) {
+            wordPackage.setUserData(KEY, this);
+        }
     }
 
     @Override
@@ -112,12 +116,13 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
     void withHandlerBody(Runnable handler) {
         if (detached == null) {
             handler.run();
+            if (previous instanceof MainDocumentPart) checkHandlerDocument((MainDocumentPart) previous);
             return;
         }
         var main = wordPackage.getMainDocumentPart();
         if (main == null) {
             handler.run();
-            checkMainPart(main);
+            checkHandlerDocument(main);
             return;
         }
 
@@ -137,11 +142,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
             // Setting the root also invalidates the XPath binder for the previous document.
             main.setJaxbElement(temporary);
             handler.run();
-            checkMainPart(main);
-            // getContent() would silently reload the saved document if the handler cleared the root.
-            if (!main.isUnmarshalled()) {
-                throw new IllegalStateException("A handler cleared the temporary document root");
-            }
+            checkHandlerDocument(main);
             // XPath itself can rebuild the tree. Keep the final blocks in the stable output list.
             var content = main.getContent();
             if (content != detached.getContent()) {
@@ -163,9 +164,14 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         }
     }
 
-    private void checkMainPart(MainDocumentPart expected) {
-        if (wordPackage.getMainDocumentPart() != expected) {
+    private void checkHandlerDocument(MainDocumentPart main) {
+        if (wordPackage.getMainDocumentPart() != main) {
             throw new IllegalStateException("A handler added or replaced the main document part. Discard the package.");
+        }
+        // The traversal can read the current paragraph as soon as the handler
+        // returns. getContent() would silently reload the stored document.
+        if (main != null && !main.isUnmarshalled()) {
+            throw new IllegalStateException("A handler cleared the document root");
         }
     }
 }

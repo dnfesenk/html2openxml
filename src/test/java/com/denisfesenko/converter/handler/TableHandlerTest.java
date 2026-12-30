@@ -8,6 +8,9 @@ import org.docx4j.TextUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.openpackaging.exceptions.InvalidFormatException;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
+import org.docx4j.openpackaging.parts.relationships.Namespaces;
+import org.docx4j.wml.P;
 import org.docx4j.wml.STBorder;
 import org.docx4j.wml.Tbl;
 import org.docx4j.wml.Tc;
@@ -18,13 +21,18 @@ import org.jsoup.nodes.Node;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -144,6 +152,162 @@ class TableHandlerTest {
         assertEquals(List.of("fail", "one", "two"), calls);
         assertSame(prefix, main.getContent().get(0));
         assertEquals("[one][two]", TextUtils.getText(main.getContent().get(1)));
+    }
+
+    private static HtmlToOpenXMLConverter subclassWithMarker(Consumer<WordprocessingMLPackage> action) {
+        TagHandler marker = new TagHandler() {
+            public boolean isRepeatable() { return false; }
+            public void handleTag(Node node, WordprocessingMLPackage target) { action.accept(target); }
+        };
+        return new HtmlToOpenXMLConverter(Map.of("marker", marker)) { };
+    }
+
+    private static HtmlToOpenXMLConverter subclassWithCellOverride(Consumer<WordprocessingMLPackage> action) {
+        return new HtmlToOpenXMLConverter() {
+            @Override
+            public WordprocessingMLPackage convert(String html, WordprocessingMLPackage target) {
+                if (html.startsWith("<table>")) return super.convert(html, target);
+                action.accept(target);
+                return target;
+            }
+        };
+    }
+
+    @Test
+    void subclassCellsEndInAParagraphEvenWhenEmptyOrEndingInATable() throws Exception {
+        var custom = new HtmlToOpenXMLConverter() { };
+        var target = custom.convert("<table><tr><td></td><td><table><tr><td>nested</td></tr></table></td></tr></table>");
+        var table = (Tbl) target.getMainDocumentPart().getContent().get(0);
+        var row = (Tr) table.getContent().get(0);
+        var empty = ((Tc) row.getContent().get(0)).getContent();
+        assertEquals(1, empty.size());
+        assertTrue(assertInstanceOf(P.class, empty.get(0)).getContent().isEmpty());
+        var nested = ((Tc) row.getContent().get(1)).getContent();
+        assertEquals(2, nested.size());
+        assertEquals("nested", TextUtils.getText(assertInstanceOf(Tbl.class, nested.get(0))));
+        assertTrue(assertInstanceOf(P.class, nested.get(1)).getContent().isEmpty());
+    }
+
+    @Test
+    void subclassUsesTheLiveCellContentAfterXPath() {
+        var main = wordMLPackage.getMainDocumentPart();
+        var prefix = main.addParagraphOfText("prefix");
+        var original = main.getJaxbElement();
+        var custom = subclassWithMarker(pkg ->
+                assertDoesNotThrow(() -> pkg.getMainDocumentPart().getJAXBNodesViaXPath("//w:p", false)));
+
+        custom.convert("<table><tr><td>before<marker></marker>after</td><td>next</td></tr></table>", wordMLPackage);
+
+        assertSame(original, main.getJaxbElement());
+        assertEquals(2, main.getContent().size());
+        assertSame(prefix, main.getContent().get(0));
+        assertEquals("beforeafternext", TextUtils.getText(main.getContent().get(1)));
+    }
+
+    @Test
+    void subclassRestoresTheBodyAfterReplacementOnSuccessAndFailure() {
+        var main = wordMLPackage.getMainDocumentPart();
+        var prefix = main.addParagraphOfText("prefix");
+        var body = main.getJaxbElement().getBody();
+        var failure = new IllegalArgumentException("failed after body replacement");
+        for (boolean fail : List.of(true, false)) {
+            var custom = subclassWithMarker(pkg -> {
+                main.getJaxbElement().setBody(RunUtils.getObjectFactory().createBody());
+                main.addParagraphOfText("replacement");
+                if (fail) throw failure;
+            });
+            String html = "<table><tr><td>discard<marker></marker>after</td></tr></table>";
+            if (fail) {
+                assertSame(failure, assertThrows(IllegalArgumentException.class, () -> custom.convert(html, wordMLPackage)));
+                assertEquals(List.of(prefix), main.getContent());
+            } else {
+                custom.convert(html, wordMLPackage);
+                assertEquals(2, main.getContent().size());
+                assertEquals("replacementafter", TextUtils.getText(main.getContent().get(1)));
+            }
+            assertSame(body, main.getJaxbElement().getBody());
+            assertSame(prefix, main.getContent().get(0));
+        }
+    }
+
+    @Test
+    void subclassRejectsMainPartReplacementAndRestoresTheShortcutEvenOnFailure() throws Exception {
+        var failure = new IllegalArgumentException("failed after main part replacement");
+        for (boolean fail : List.of(false, true)) {
+            var replacement = new MainDocumentPart();
+            Consumer<WordprocessingMLPackage> replace = pkg -> {
+                pkg.setPartShortcut(replacement, Namespaces.DOCUMENT);
+                if (fail) throw failure;
+            };
+            for (var custom : List.of(subclassWithMarker(replace), subclassWithCellOverride(replace))) {
+                var target = WordprocessingMLPackage.createPackage();
+                var main = target.getMainDocumentPart();
+                var prefix = main.addParagraphOfText("prefix");
+                var thrown = assertThrows(RuntimeException.class, () -> custom.convert(
+                        "<table><tr><td>x<marker></marker>y</td></tr></table>", target));
+                if (fail) {
+                    assertSame(failure, thrown);
+                } else {
+                    assertInstanceOf(IllegalStateException.class, thrown);
+                    assertTrue(thrown.getMessage().contains("Discard the package"));
+                }
+                assertSame(main, target.getMainDocumentPart());
+                assertEquals(List.of(prefix), main.getContent());
+            }
+        }
+    }
+
+    @Test
+    void subclassCannotReloadTheSavedBodyIntoACellByClearingTheRoot() throws Exception {
+        wordMLPackage.getMainDocumentPart().addParagraphOfText("prefix");
+        var saved = new ByteArrayOutputStream();
+        wordMLPackage.save(saved);
+        var target = WordprocessingMLPackage.load(new ByteArrayInputStream(saved.toByteArray()));
+        var main = target.getMainDocumentPart();
+        var original = main.getJaxbElement();
+        var failure = new IllegalArgumentException("failed after clearing the root");
+        for (boolean fail : List.of(false, true)) {
+            Consumer<WordprocessingMLPackage> clear = pkg -> {
+                main.setJaxbElement((org.docx4j.wml.Document) null);
+                if (fail) throw failure;
+            };
+            var nested = subclassWithMarker(clear);
+            var reentrant = subclassWithMarker(pkg -> nested.convert("<marker></marker>after", pkg));
+            for (var custom : List.of(subclassWithCellOverride(clear), nested, reentrant)) {
+                var thrown = assertThrows(RuntimeException.class, () ->
+                        custom.convert("<table><tr><td><marker></marker>after</td></tr></table>", target));
+                if (fail) assertSame(failure, thrown);
+                else assertInstanceOf(IllegalStateException.class, thrown);
+                assertSame(original, main.getJaxbElement());
+                assertEquals("prefix", TextUtils.getText(original));
+            }
+        }
+    }
+
+    @Test
+    void subclassRestoresAClearedRootWithoutReadingItDuringFailureRecovery() throws Exception {
+        var main = new MainDocumentPart() {
+            boolean recovering;
+
+            @Override
+            public org.docx4j.wml.Document getJaxbElement() {
+                if (recovering) assertTrue(isUnmarshalled(), "Reading a cleared root can reload the saved DOCX");
+                return super.getJaxbElement();
+            }
+        };
+        var target = new WordprocessingMLPackage();
+        target.addTargetPart(main);
+        var original = wordMLPackage.getMainDocumentPart().getJaxbElement();
+        main.setJaxbElement(original);
+        var failure = new IllegalArgumentException("cell failed");
+        var custom = subclassWithCellOverride(pkg -> {
+            main.setJaxbElement((org.docx4j.wml.Document) null);
+            main.recovering = true;
+            throw failure;
+        });
+        assertSame(failure, assertThrows(IllegalArgumentException.class, () ->
+                custom.convert("<table><tr><td>cell</td></tr></table>", target)));
+        assertSame(original, main.getJaxbElement());
     }
 
     @Test

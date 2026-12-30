@@ -112,11 +112,19 @@ public class HtmlToOpenXMLConverter {
     /**
      * Converts the given HTML content into a WordprocessingMLPackage.
      *
+     * <p>Custom handlers inside table cells can reset the docx4j XPath binder.
+     * The next XPath query can rebuild the JAXB tree even with {@code refreshXmlFirst=false}.
+     * Retrieve the current objects again after querying. If conversion fails,
+     * content added before the failing table and package resources can remain.
+     *
      * @param html           The input HTML content as a string.
      * @param wordMLPackage  The WordprocessingMLPackage instance to populate with the converted content.
      * @return The modified WordprocessingMLPackage containing the converted content from the input HTML.
      */
     public WordprocessingMLPackage convert(String html, WordprocessingMLPackage wordMLPackage) {
+        // TableHandler temporarily puts a Tc under the RunUtils output key only
+        // for the built-in converter. renderBlocks replaces it before traversal,
+        // so reentrant convert calls from handlers still append to the visible body.
         var cell = ConversionOutput.pendingCell(wordMLPackage);
         if (cell != null) {
             ConverterUtils.replaceListContent(cell.getContent(), renderBlocks(html, wordMLPackage));

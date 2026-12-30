@@ -356,16 +356,42 @@ once with the `TextNode` containing `Hello`.
 Handlers that need inherited properties can override `handleTag(Node, List<Node>, WordprocessingMLPackage)`;
 the source elements are provided from outermost to innermost.
 
-Inside a table cell, use the supplied package to get the main part and its current content.
-The built-in converter gives custom handlers a temporary document body containing only that
-cell's blocks. Direct writes, `RunUtils` calls and nested conversions on the same package
-all contribute to the cell. Avoid caching the body or its content across handler calls.
-Changes to the temporary document background and section settings are discarded. Avoid
-editing live sections through the shared document model or replacing the main part.
+The tag name `html2openxml-inherited-style` is reserved for internal cell-style wrappers and
+cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
+without invoking user handlers for `div` or re-running handlers from outside a table.
 
-If a cell handler throws, the converter restores the enclosing body and leaves the unfinished
-table out. Styles, numbering, images and relationships already added to the package can remain.
-Those images still count toward the document limit.
+### Handlers in table cells
+
+Fetch the main part and its current content from the supplied package on each call.
+The built-in converter gives handlers a temporary body containing only the cell's blocks.
+Direct writes, `RunUtils` calls and nested conversions on that package contribute to the
+cell. Writing through a body or content list cached before conversion can put blocks in
+the document before the table instead.
+
+Apply document-wide settings outside cell handlers. The temporary root starts without
+the document's background or `mc:Ignorable` value. Changes to those properties and to
+the copied section settings are discarded. Avoid editing live sections through the shared
+document model.
+
+Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
+`convert` unchanged. This lets overrides write directly to the main part. Edits to the
+original document settings can persist, but edits to a replacement root or body, including
+one rebuilt by XPath, are lost when the converter restores the original.
+
+Adding or replacing the main document part in a cell throws `IllegalStateException`.
+If the handler itself throws, its exception propagates. Discard the package after a main
+part replacement because restoring the original shortcut cannot undo relationship changes.
+
+If a cell fails, the converter restores the enclosing body and omits the unfinished table.
+Content converted before the table in the same call remains. Styles, numbering, images
+and relationships already added to the package can remain, and those images still count
+toward the document limit. Discard the package if you need a rollback.
+
+### XPath queries
+
+Running a custom handler in a built-in table cell resets the docx4j XPath binder.
+Even with `refreshXmlFirst=false`, the next query can invalidate references obtained
+before conversion. Edits through stale references can be lost.
 
 A docx4j XPath query can rebuild the JAXB document tree. After a query, retrieve the current
 paragraph or run again before writing to it. You can append blocks at the end. If a handler
@@ -377,10 +403,6 @@ paragraph in place. Replacing it with a copy can include earlier text or hyperli
 Repeated XPath queries with `refreshXmlFirst=false` can miss later edits. Calling
 `getJAXBNodesViaXPath` twice with `refreshXmlFirst=true` can throw a `NullPointerException` in JAXB.
 To inspect the latest blocks, iterate over `wordMLPackage.getMainDocumentPart().getContent()` directly.
-
-The tag name `html2openxml-inherited-style` is reserved for internal cell-style wrappers and
-cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
-without invoking user handlers for `div` or re-running handlers from outside a table.
 
 ## Limitations
 

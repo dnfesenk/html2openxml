@@ -191,6 +191,50 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void refreshingLayoutInASubclassCellKeepsTheOriginalSectionsForLaterTables() throws Exception {
+        for (boolean fail : List.of(false, true)) {
+            var target = twoSections();
+            var failure = new IllegalArgumentException("cell failed");
+            var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+                pkg.getDocumentModel().refresh();
+                if (fail) throw failure;
+            }))) { };
+            String html = "<table><tr><td><marker></marker></td></tr></table>";
+            if (fail) {
+                assertSame(failure, assertThrows(IllegalArgumentException.class, () -> custom.convert(html, target)));
+            } else {
+                custom.convert(html, target);
+            }
+            converter.convert("<table><tr><td>next</td></tr></table>", target);
+            var blocks = target.getMainDocumentPart().getContent();
+            var table = assertInstanceOf(Tbl.class, blocks.get(blocks.size() - 1));
+            assertEquals(BigInteger.valueOf(4000), table.getTblGrid().getGridCol().get(0).getW());
+            assertEquals(2, target.getDocumentModel().getSections().size());
+        }
+    }
+
+    @Test
+    void subclassRunUtilsWritesStayInTheCellInsideIsolatedOutput() throws Exception {
+        var target = converter.convert("prefix");
+        var custom = new HtmlToOpenXMLConverter() {
+            @Override
+            public WordprocessingMLPackage convert(String html, WordprocessingMLPackage pkg) {
+                var cell = RunUtils.getCurrentParagraph(pkg);
+                assertSame(cell, pkg.getMainDocumentPart().getContent().get(0));
+                super.convert(html, pkg);
+                assertSame(cell, RunUtils.getCurrentParagraph(pkg));
+                return pkg;
+            }
+        };
+        var blocks = custom.renderBlocks("<p>before</p><table><tr><td>cell</td></tr></table>after", target);
+        assertEquals(3, blocks.size());
+        assertEquals("before", TextUtils.getText(blocks.get(0)));
+        assertEquals("cell", TextUtils.getText(assertInstanceOf(Tbl.class, blocks.get(1))));
+        assertEquals("after", TextUtils.getText(blocks.get(2)));
+        assertEquals("prefix", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
     void replacingTheMainPartIsRejectedAndRestoresTheOriginalShortcut() throws Exception {
         var target = converter.convert("prefix");
         var original = target.getMainDocumentPart();

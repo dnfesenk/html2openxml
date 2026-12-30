@@ -5,8 +5,7 @@
 ### Changed
 
 - The built-in converter renders table cells independently without copying all preceding
-  document blocks for each cell. Custom handlers in a cell see a temporary document body.
-  Converter subclasses retain the previous per-cell copy for compatibility with overrides.
+  document blocks for each cell.
 
 ### Fixed
 
@@ -14,6 +13,19 @@
   list numbering and spaces after inline content when docx4j rebuilds the document tree.
 - List items that start with a custom tag preserve the space between text written
   by its handler and the inline text that follows it.
+
+### Compatibility notes
+
+- In built-in table cells, custom handlers now see a temporary document without the
+  original background or `mc:Ignorable` value. Changes to these properties and to the
+  copied section settings are discarded. Writes through a previously cached body or
+  content list can appear before the table. Fetch the current body inside each handler.
+- Converter subclasses still copy the body for each cell. Settings changed on a root
+  or body rebuilt by XPath are lost when the original document is restored.
+- Custom handlers in built-in cells reset the XPath binder. The next query can
+  invalidate earlier JAXB references even with `refreshXmlFirst=false`.
+- Adding or replacing the main part in a cell now raises `IllegalStateException`.
+  Discard the package if this happens. If a handler throws, its exception propagates.
 
 ## 2.3.0 — 2026-11-25
 

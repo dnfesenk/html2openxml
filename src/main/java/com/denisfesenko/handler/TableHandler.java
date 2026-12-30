@@ -8,6 +8,7 @@ import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.model.table.TblFactory;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
 import org.docx4j.wml.Tbl;
@@ -370,18 +371,32 @@ public class TableHandler implements TagHandler {
         var content = main.getContent();
         var original = main.getJaxbElement();
         var body = original.getBody();
+        var model = target.getDocumentModel();
+        var sections = model.getSections();
         var saved = new ArrayList<>(content);
         var previous = target.getUserData(OUTPUT_KEY);
-        target.setUserData(OUTPUT_KEY, null);
+        // Route RunUtils writes from the override to the cleared main part, even
+        // when the enclosing table belongs to an isolated output.
+        target.setUserData(OUTPUT_KEY, main);
         try {
             content.clear();
             converter.convert(html, target);
+            if (target.getMainDocumentPart() != main) {
+                throw new IllegalStateException("A handler replaced the main document part. Discard the package.");
+            }
+            // getContent() can reload the saved document if the override cleared the root.
+            if (!main.isUnmarshalled()) {
+                throw new IllegalStateException("A converter cleared the document root while rendering a cell");
+            }
             ConverterUtils.replaceListContent(column.getContent(), main.getContent());
         } finally {
             target.setUserData(OUTPUT_KEY, previous);
+            if (target.getMainDocumentPart() != main) target.setPartShortcut(main, Namespaces.DOCUMENT);
             if (original.getBody() != body) original.setBody(body);
             if (!main.isUnmarshalled() || main.getJaxbElement() != original) main.setJaxbElement(original);
             ConverterUtils.replaceListContent(content, saved);
+            // A refresh while the prefix was absent omitted any sections defined in it.
+            if (model.getSections() != sections) model.refresh();
         }
     }
 
