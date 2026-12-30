@@ -70,7 +70,9 @@ try {
 - It compiles the first [Usage example](README.md#usage) with `javac --release 11`, runs
   it in headless mode, and checks the DOCX relationships and their internal targets.
   Every part must have a content type. XML parts must be well-formed and omit DOCTYPE
-  declarations. The body must contain one plain paragraph reading `Hello, world!`
+  declarations. The checker compares the content type and XML root of supporting
+  parts such as styles and settings with their relationship types.
+  The body must contain one plain paragraph reading `Hello, world!`
   and may end with page layout properties. If a text node starts or ends with a space,
   use `xml:space="preserve"`.
 
@@ -110,7 +112,8 @@ Installation must contain exactly three fenced examples.
 
 - The `xml` block must contain a single `dependency` with only `groupId`, `artifactId`, and
   `version` children. Use literal coordinates and omit attributes, XML declarations,
-  processing instructions, DOCTYPE declarations and entity references.
+  processing instructions, DOCTYPE declarations and entity references. XML comments
+  are allowed. Use ordinary spaces or tabs for indentation and avoid nonbreaking spaces.
 - Both Gradle examples must contain only `repositories { mavenCentral() }` followed by
   `dependencies { ... }`. Keep the exact declaration and quotes for each DSL.
   - In `groovy`, use `implementation 'group:artifact:version'`.

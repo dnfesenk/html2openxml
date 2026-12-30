@@ -20,10 +20,27 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 CONTENT_TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 RELATIONSHIPS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 RELS_TYPE = "application/vnd.openxmlformats-package.relationships+xml"
-MAIN_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
-OFFICE_DOCUMENT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+OFFICE_TYPE = "application/vnd.openxmlformats-officedocument."
+MAIN_TYPE = OFFICE_TYPE + "wordprocessingml.document.main+xml"
+OFFICE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+OFFICE_DOCUMENT = OFFICE_REL + "officeDocument"
+XML_WHITESPACE = " \t\r\n"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 DIAGNOSTIC = "failed-readme-output.docx"
+
+# Relationship type -> content type and XML root for the example's supporting parts.
+RELATED_PARTS = {
+    OFFICE_REL + "styles": (OFFICE_TYPE + "wordprocessingml.styles+xml", W + "styles"),
+    OFFICE_REL + "settings": (OFFICE_TYPE + "wordprocessingml.settings+xml", W + "settings"),
+    OFFICE_REL + "numbering": (OFFICE_TYPE + "wordprocessingml.numbering+xml", W + "numbering"),
+    OFFICE_REL + "theme": (OFFICE_TYPE + "theme+xml", "{http://schemas.openxmlformats.org/drawingml/2006/main}theme"),
+    OFFICE_REL + "extended-properties": (
+        OFFICE_TYPE + "extended-properties+xml",
+        "{http://schemas.openxmlformats.org/officeDocument/2006/extended-properties}Properties"),
+    "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties": (
+        "application/vnd.openxmlformats-package.core-properties+xml",
+        "{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}coreProperties"),
+}
 
 
 def markdown_blocks(text, *, other_headings=False):
@@ -167,11 +184,12 @@ def check_installation(readme, changelog, group, artifact, version, release_tag=
     if sorted(lang for lang, _ in examples) != ["groovy", "kotlin", "xml"]:
         raise RuntimeError("Expected exactly one xml, groovy and kotlin installation example")
     examples = dict(examples)
-    dependency = examples["xml"].strip()
-    # Check the literal snippet before the XML parser expands references.
-    if "<?" in dependency:
+    dependency = examples["xml"].strip(XML_WHITESPACE)
+    # Ignore comments for the literal checks, but parse the original snippet below.
+    markup = re.sub(r"<!--.*?-->", "", dependency, flags=re.DOTALL)
+    if "<?" in markup:
         raise RuntimeError("Omit XML declarations and processing instructions from the Maven dependency")
-    if "<!DOCTYPE" in dependency or "&" in dependency:
+    if "<!DOCTYPE" in markup or "&" in markup:
         raise RuntimeError("Maven dependency must not use a DOCTYPE or entity references")
     try:
         xml = ET.fromstring(dependency)
@@ -182,10 +200,10 @@ def check_installation(readme, changelog, group, artifact, version, release_tag=
         raise RuntimeError("Expected only groupId, artifactId and version in Maven dependency")
     if xml.attrib or any(child.attrib for child in xml):
         raise RuntimeError("Unexpected Maven dependency attributes")
-    if (xml.text or "").strip() or any((node.tail or "").strip() for node in xml):
+    if (xml.text or "").strip(XML_WHITESPACE) or any((node.tail or "").strip(XML_WHITESPACE) for node in xml):
         raise RuntimeError("Unexpected text in Maven dependency")
     for child in xml:
-        if len(child) or (child.text or "").strip() != expected[child.tag]:
+        if len(child) or (child.text or "").strip(XML_WHITESPACE) != expected[child.tag]:
             raise RuntimeError(f"Unexpected Maven {child.tag} in README")
 
     coordinate = f"{group}:{artifact}:{release}"
@@ -259,17 +277,33 @@ def docx_part(archive, name, root_tag=None):
     return root
 
 
+def check_internal_target(name, target, rel_type, parts):
+    if target.startswith("//"):
+        raise RuntimeError(f"Invalid internal relationship target in {name}: {target}")
+    # word/_rels/document.xml.rels resolves paths relative to word/document.xml.
+    base = posixpath.dirname(posixpath.dirname(name))
+    part = posixpath.normpath(posixpath.join(base, target)).lstrip("/")
+    if part not in parts:
+        raise RuntimeError(f"DOCX relationship in {name} targets missing part {part}")
+    if rel_type in RELATED_PARTS:
+        expected_type, expected_root = RELATED_PARTS[rel_type]
+        media_type, root_tag = parts[part]
+        if media_type != expected_type:
+            raise RuntimeError(f"Unexpected content type for {part}: {media_type}")
+        if root_tag != expected_root:
+            raise RuntimeError(f"Unexpected root element in DOCX part {part}: {root_tag}")
+
+
 def check_relationships(archive, parts):
     main = []
     for name in sorted(parts):
         if not name.lower().endswith(".rels"):
             continue
         rels = docx_part(archive, name, RELATIONSHIPS + "Relationships")
-        # word/_rels/document.xml.rels resolves paths relative to word/document.xml.
-        base = posixpath.dirname(posixpath.dirname(name))
         ids = set()
         for rel in rels:
-            if rel.tag != RELATIONSHIPS + "Relationship" or not rel.get("Type", "").strip():
+            rel_type = rel.get("Type", "")
+            if rel.tag != RELATIONSHIPS + "Relationship" or not rel_type.strip():
                 raise RuntimeError(f"Invalid DOCX relationship in {name}")
             identifier = rel.get("Id", "").strip()
             if not identifier or identifier in ids:
@@ -282,10 +316,8 @@ def check_relationships(archive, parts):
             if not target.strip():
                 raise RuntimeError(f"Missing relationship target in {name}")
             if mode == "Internal":
-                part = posixpath.normpath(posixpath.join(base, target)).lstrip("/")
-                if part not in parts:
-                    raise RuntimeError(f"DOCX relationship in {name} targets missing part {part}")
-            if name == "_rels/.rels" and rel.get("Type") == OFFICE_DOCUMENT:
+                check_internal_target(name, target, rel_type, parts)
+            if name == "_rels/.rels" and rel_type == OFFICE_DOCUMENT:
                 main.append(rel)
     if (len(main) != 1 or main[0].get("TargetMode", "Internal") != "Internal"
             or main[0].get("Target") not in ("word/document.xml", "/word/document.xml")):
@@ -293,6 +325,7 @@ def check_relationships(archive, parts):
 
 
 def check_content_types(archive, parts):
+    """Return each part's media type and the root tag of any supporting XML part."""
     types = docx_part(archive, "[Content_Types].xml", CONTENT_TYPES + "Types")
     defaults = {}
     overrides = {}
@@ -314,6 +347,7 @@ def check_content_types(archive, parts):
     if overrides.get("/word/document.xml") != MAIN_TYPE:
         raise RuntimeError("Expected one DOCX main document content type for /word/document.xml")
 
+    metadata = {}
     for name in sorted(parts):
         _, dot, suffix = posixpath.basename(name).rpartition(".")
         extension = suffix.lower() if dot else ""
@@ -322,11 +356,14 @@ def check_content_types(archive, parts):
             raise RuntimeError(f"Missing DOCX content type for {name}")
         # Relationships and the main document have their own structural checks.
         media_type = content_type.partition(";")[0].strip().lower()
+        root_tag = None
         if extension == "rels":
             if content_type != RELS_TYPE:
                 raise RuntimeError(f"Invalid .rels content type for {name}")
         elif name != "word/document.xml" and (extension == "xml" or media_type.endswith(("+xml", "/xml"))):
-            docx_part(archive, name)
+            root_tag = docx_part(archive, name).tag
+        metadata[name] = (media_type, root_tag)
+    return metadata
 
 
 def check_docx_package(archive):
@@ -334,8 +371,8 @@ def check_docx_package(archive):
     if len({name.casefold() for name in names}) != len(names):
         raise RuntimeError("Duplicate DOCX part name")
     parts = set(names) - {"[Content_Types].xml"}
-    check_content_types(archive, parts)
-    check_relationships(archive, parts)
+    metadata = check_content_types(archive, parts)
+    check_relationships(archive, metadata)
 
 
 def check_docx(path):
@@ -368,12 +405,12 @@ def check_docx(path):
                     raise RuntimeError(f"Unexpected DOCX content: {child.tag}")
         value = node.text or ""
         if node.tag == W + "t":
-            if value != value.strip() and node.get(XML_SPACE) != "preserve":
+            if value != value.strip(XML_WHITESPACE) and node.get(XML_SPACE) != "preserve":
                 raise RuntimeError('DOCX text with edge whitespace requires xml:space="preserve"')
             texts.append(value)
-        elif value.strip():
+        elif value.strip(XML_WHITESPACE):
             raise RuntimeError("Unexpected DOCX text outside the paragraph's w:t elements")
-        if (node.tail or "").strip():
+        if (node.tail or "").strip(XML_WHITESPACE):
             raise RuntimeError("Unexpected DOCX text between elements")
     text = "".join(texts)
     if text != "Hello, world!":
@@ -426,8 +463,8 @@ def usage_source(readme):
 
 
 def build_directory(root, pom):
-    build = pom.findtext("{*}build/{*}directory", "target").strip()
-    build = re.sub(r"^\$\{(?:project\.)?basedir\}(?=[/\\]|$)", ".", build)
+    build = pom.findtext("{*}build/{*}directory", "target").strip().replace("\\", "/")
+    build = re.sub(r"^\$\{(?:project\.)?basedir\}(?=/|$)", ".", build)
     if "${" in build:
         raise RuntimeError("Use a literal Maven build directory or a path relative to ${project.basedir}")
     if not build or "\n" in build or "\r" in build:

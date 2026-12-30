@@ -144,6 +144,21 @@ class InstallationTest(unittest.TestCase):
             with self.subTest(reference=reference), self.assertRaisesRegex(RuntimeError, "entity"):
                 self.check(README.replace(">lib<", f">{reference}<"))
 
+    def test_maven_comments_do_not_trigger_literal_checks(self):
+        comment = "<!-- JDK 11 & later\n<?xml version=\"1.0\"?> and <!DOCTYPE dependency> -->"
+        readme = README.replace("<dependency>", comment + "\n<dependency>")
+        readme = readme.replace("<version>", "<!-- &id; --><version>")
+        self.check(readme)
+        with self.assertRaisesRegex(RuntimeError, "entity"):
+            self.check(readme.replace(">lib<", ">&#108;ib<"))
+        with self.assertRaisesRegex(RuntimeError, "Invalid README Maven dependency XML"):
+            self.check(README.replace("<version>", "<!-- invalid -- comment --><version>"))
+
+    def test_maven_nonbreaking_spaces_are_not_xml_whitespace(self):
+        for tag in ("<dependency>", "<groupId>", "</artifactId>", "<version>", "</dependency>"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Maven"):
+                self.check(README.replace(tag, "\u00a0" + tag))
+
     def test_xml_attributes(self):
         for name in ("dependency", "version"):
             with self.assertRaisesRegex(RuntimeError, "attributes"):
@@ -269,6 +284,14 @@ class DocxTest(unittest.TestCase):
                         check_docx(archive(parts))
                     self.assertIn(part, str(caught.exception))
 
+    def test_part_root_names(self):
+        parts = docx_with_styles()
+        for name in ("[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels", "word/document.xml"):
+            root = ET.fromstring(parts[name])
+            root.tag += "Wrong"
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "Unexpected root element"):
+                check_docx(archive({**parts, name: ET.tostring(root)}))
+
     def test_main_document_content_type(self):
         for original, replacement in (("/word/document.xml", "/word/styles.xml"),
                                       ("document.main+xml", "styles+xml"),
@@ -298,7 +321,8 @@ class DocxTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "content type.*styles.xml"):
                     check_docx(archive(parts))
         parts["[Content_Types].xml"] = types.replace(
-            "</Types>", '<Default Extension="XML" ContentType="application/xml"/></Types>')
+            "</Types>", '<Default Extension="XML" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')
         check_docx(archive(parts))
 
     def test_xml_and_binary_parts_without_xml_extension(self):
@@ -329,6 +353,20 @@ class DocxTest(unittest.TestCase):
             with self.subTest(xml=xml), self.assertRaisesRegex(RuntimeError, "Cannot read DOCX part word/styles.xml"):
                 check_docx(archive({**parts, "word/styles.xml": xml}))
 
+    def test_xml_extension_requires_well_formed_xml_even_with_text_content_type(self):
+        types = DOCX["[Content_Types].xml"].replace(
+            "</Types>", '<Override PartName="/word/styles.xml" ContentType="text/plain"/></Types>')
+        with self.assertRaisesRegex(RuntimeError, "Cannot read DOCX part word/styles.xml"):
+            check_docx(archive({**DOCX, "[Content_Types].xml": types, "word/styles.xml": "junk"}))
+
+    def test_styles_relationship_requires_matching_type_and_root(self):
+        parts = docx_with_styles()
+        types = parts["[Content_Types].xml"].replace("styles+xml", "numbering+xml")
+        with self.assertRaisesRegex(RuntimeError, "content type.*word/styles.xml"):
+            check_docx(archive({**parts, "[Content_Types].xml": types}))
+        with self.assertRaisesRegex(RuntimeError, "root element.*word/styles.xml"):
+            check_docx(archive({**parts, "word/styles.xml": "<foo/>"}))
+
     def test_docx_doctype(self):
         parts = docx_with_styles()
         declaration = '<!DOCTYPE w:document [<!ENTITY h "Hello, world!">]>'
@@ -355,22 +393,34 @@ class DocxTest(unittest.TestCase):
     def test_main_document_relationship(self):
         self.check_change("_rels/.rels", 'Target="word', 'TargetMode="Internal" Target="/word')
         for original, replacement in (("word/document.xml", "_rels/.rels"),
-                                      ('/officeDocument"', '/styles"'),
+                                      ('/officeDocument"', '/other"'),
                                       ("<Relationship ", '<Relationship TargetMode="External" '),
                                       ('Id="rId1"', ""), ('Id="rId1"', 'Id="  "')):
             with self.subTest(replacement=replacement), self.assertRaisesRegex(RuntimeError, "relationship"):
                 self.check_change("_rels/.rels", original, replacement)
+
+    def test_main_document_relationship_must_be_at_package_root(self):
+        parts = DOCX.copy()
+        parts["word/_rels/document.xml.rels"] = parts.pop("_rels/.rels").replace(
+            'Target="word/document.xml"', 'Target="/word/document.xml"')
+        with self.assertRaisesRegex(RuntimeError, "officeDocument relationship.*_rels/.rels"):
+            check_docx(archive(parts))
 
     def test_document_relationships(self):
         name = "word/_rels/document.xml.rels"
         parts = docx_with_styles()
         rels = parts[name]
         check_docx(archive(parts))
+        check_docx(archive({**parts, name: rels.replace("styles.xml", "../word/styles.xml")}))
+        external = ('<Relationship Id="rId2" TargetMode="External" Target="https://example.org/" '
+                    'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"/>')
+        check_docx(archive({**parts, name: rels.replace("</Relationships>", external + "</Relationships>")}))
         for invalid, error in (("<broken", "document.xml.rels"),
                                (rels.replace("<Relationship ", "<Other "), "Invalid DOCX relationship"),
                                (rels.replace("Type=", "Other="), "Invalid DOCX relationship"),
                                (rels.replace("styles.xml", " "), "Missing relationship target"),
                                (rels.replace("styles.xml", "missing.xml"), "missing.xml"),
+                               (rels.replace("styles.xml", "//word/styles.xml"), "Invalid internal.*target"),
                                (rels.replace("rId1", " "), "relationship Id"),
                                (rels.replace('Target="styles.xml"', 'TargetMode="Bad" Target="styles.xml"'),
                                 "TargetMode")):
@@ -415,6 +465,11 @@ class DocxTest(unittest.TestCase):
             with self.subTest(tag=tag, extra=extra), self.assertRaisesRegex(RuntimeError, "Unexpected DOCX"):
                 self.check_change("word/document.xml", tag, extra + tag)
 
+    def test_nonbreaking_space_outside_docx_text(self):
+        for tag in ("<w:p>", "</w:t>"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Unexpected DOCX text"):
+                self.check_change("word/document.xml", tag, tag + "\u00a0")
+
     def test_split_text_requires_preserved_spaces(self):
         for split in ("Hello, </w:t><w:t>world!", "Hello,</w:t><w:t> world!",
                       'Hello,</w:t><w:t xml:space="default"> world!'):
@@ -456,6 +511,8 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(root / "out", build_directory(root, pom))
         pom.find("build/directory").text = "../out"
         self.assertEqual(Path("out"), build_directory(root, pom))
+        pom.find("build/directory").text = r"build\out"
+        self.assertEqual(root / "build/out", build_directory(root, pom))
         for base in ("${project.basedir}", "${basedir}"):
             pom.find("build/directory").text = base + "/out"
             self.assertEqual(root / "out", build_directory(root, pom))
