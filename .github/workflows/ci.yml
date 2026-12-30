@@ -50,10 +50,13 @@ jobs:
           cache: maven
 
       - name: Verify and resolve runtime classpath
-        run: >-
-          mvn --batch-mode --no-transfer-progress clean verify -DskipTests=${{ matrix.skip_tests }}
-          org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath
-          -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt
+        id: build
+        run: |
+          build_dir=$(python3 scripts/readme_smoke.py --build-directory)
+          echo "directory=$build_dir" >> "$GITHUB_OUTPUT"
+          mvn --batch-mode --no-transfer-progress clean verify -DskipTests=${{ matrix.skip_tests }} \
+            org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath \
+            -DincludeScope=runtime "-Dmdep.outputFile=$build_dir/runtime-classpath.txt"
 
       - name: Set up Java 11 runtime and compiler
         if: matrix.runtime == '11'
@@ -76,12 +79,12 @@ jobs:
         run: python3 scripts/readme_smoke.py
 
       - name: Upload test reports on failure
-        if: failure()
+        if: failure() && steps.build.outputs.directory != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-reports-java-${{ matrix.runtime }}
           path: |
-            target/surefire-reports/
-            target/failed-readme-output.docx
+            ${{ steps.build.outputs.directory }}/surefire-reports/
+            ${{ steps.build.outputs.directory }}/failed-readme-output.docx
           if-no-files-found: ignore
           retention-days: 7

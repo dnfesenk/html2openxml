@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from io import BytesIO, StringIO
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-from readme_smoke import (build_paths, check_bytecode, check_docx, check_installation,
+from readme_smoke import (build_directory, check_bytecode, check_docx, check_installation,
                           check_java, expected_java, fenced_blocks, main, release_version,
                           runtime_jars, usage_source)
 
@@ -42,6 +43,19 @@ dependencies {
 """
 
 
+@contextmanager
+def smoke_project(build=""):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        (root / "README.md").write_text(README + "```java\npublic class Main {}\n```\n", encoding="utf-8")
+        (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+        (root / "pom.xml").write_text(
+            "<project><groupId>example</groupId><artifactId>lib</artifactId>"
+            f"<version>2.10.0</version>{build}</project>", encoding="utf-8")
+        with patch("readme_smoke.__file__", root / "scripts" / "readme_smoke.py"):
+            yield root
+
+
 class InstallationTest(unittest.TestCase):
     def check(self, readme=README, version="2.10.0", changelog=CHANGELOG, release_tag=None, tag_date=None):
         check_installation(readme, changelog, "example", "lib", version, release_tag, tag_date)
@@ -71,18 +85,12 @@ class InstallationTest(unittest.TestCase):
             self.check(release_tag="v2.9.0", tag_date="2026-01-01")
 
     def test_main_checks_release_tag_and_date_from_environment(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "README.md").write_text(README + "```java\npublic class Main {}\n```", encoding="utf-8")
-            (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
-            (root / "pom.xml").write_text("<project><groupId>example</groupId><artifactId>lib</artifactId>"
-                                          "<version>2.10.0</version></project>", encoding="utf-8")
-            with patch("readme_smoke.__file__", root / "scripts" / "readme_smoke.py"):
-                for tag, date, error in (("v2.9.0", "2026-02-01", "Release tag"),
-                                         ("v2.10.0", "2026-01-31", "UTC tag date")):
-                    env = {"RELEASE_TAG": tag, "RELEASE_TAG_DATE": date}
-                    with self.subTest(tag=tag), patch.dict(os.environ, env, clear=True):
-                        self.assertRaisesRegex(RuntimeError, error, main)
+        with smoke_project():
+            for tag, date, error in (("v2.9.0", "2026-02-01", "Release tag"),
+                                     ("v2.10.0", "2026-01-31", "UTC tag date")):
+                env = {"RELEASE_TAG": tag, "RELEASE_TAG_DATE": date}
+                with self.subTest(tag=tag), patch.dict(os.environ, env, clear=True):
+                    self.assertRaisesRegex(RuntimeError, error, main)
 
     def test_snapshot_cannot_be_tagged(self):
         self.check(version="2.11.0-SNAPSHOT", release_tag="")
@@ -118,6 +126,16 @@ class InstallationTest(unittest.TestCase):
         for extra in ("<scope>test</scope>", "<optional>true</optional>", "<broken>", "<version/>"):
             with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, "Maven"):
                 self.check(README.replace("</dependency>", extra + "</dependency>"))
+
+    def test_maven_doctype(self):
+        for doctype in ("<!DOCTYPE dependency>", '<!DOCTYPE dependency [<!ENTITY id "lib">]>'):
+            with self.subTest(doctype=doctype), self.assertRaisesRegex(RuntimeError, "DOCTYPE"):
+                self.check(README.replace("<dependency>", doctype + "\n<dependency>"))
+
+    def test_maven_entity_references(self):
+        for reference in ("&#108;ib", "&#x6c;ib", "&id;"):
+            with self.subTest(reference=reference), self.assertRaisesRegex(RuntimeError, "entity"):
+                self.check(README.replace(">lib<", f">{reference}<"))
 
     def test_xml_attributes(self):
         for name in ("dependency", "version"):
@@ -190,55 +208,162 @@ def archive(entries):
     return stream
 
 
+PARAGRAPH = "<w:p><w:r><w:t>Hello, world!</w:t></w:r></w:p>"
+DOCX = {
+    "[Content_Types].xml": """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Override PartName="/word/document.xml"
+            ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+    </Types>""",
+    "_rels/.rels": """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Target="word/document.xml"
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/>
+    </Relationships>""",
+    "word/document.xml": f"""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>{PARAGRAPH}</w:body>
+    </w:document>""",
+}
+
+
+class DocxTest(unittest.TestCase):
+    def check_change(self, part, original, replacement):
+        self.assertIn(original, DOCX[part])
+        check_docx(archive({**DOCX, part: DOCX[part].replace(original, replacement)}))
+
+    def test_missing_docx(self):
+        with self.assertRaisesRegex(RuntimeError, "did not create"):
+            check_docx(Path(__file__) / "output.docx")
+
+    def test_required_parts(self):
+        for part in DOCX:
+            for contents in (None, "<broken", DOCX[part].replace("schemas.openxmlformats.org", "wrong")):
+                with self.subTest(part=part, contents=contents):
+                    parts = DOCX.copy()
+                    if contents is None:
+                        del parts[part]
+                    else:
+                        parts[part] = contents
+                    with self.assertRaises(RuntimeError) as caught:
+                        check_docx(archive(parts))
+                    self.assertIn(part, str(caught.exception))
+
+    def test_main_document_content_type(self):
+        for original, replacement in (("/word/document.xml", "/word/styles.xml"),
+                                      ("document.main+xml", "styles+xml"),
+                                      ("<Override ", "<Default ")):
+            with self.subTest(original=original), self.assertRaisesRegex(RuntimeError, "content type"):
+                self.check_change("[Content_Types].xml", original, replacement)
+
+    def test_main_document_relationship(self):
+        self.check_change("_rels/.rels", 'Target="word', 'TargetMode="Internal" Target="/word')
+        for original, replacement in (("word/document.xml", "word/other.xml"),
+                                      ('/officeDocument"', '/styles"'),
+                                      ("<Relationship ", '<Relationship TargetMode="External" '),
+                                      ('Id="rId1"', "")):
+            with self.subTest(original=original), self.assertRaisesRegex(RuntimeError, "relationship"):
+                self.check_change("_rels/.rels", original, replacement)
+
+    def test_duplicate_registrations(self):
+        for part, error in (("[Content_Types].xml", "content type"), ("_rels/.rels", "relationship")):
+            root = ET.fromstring(DOCX[part])
+            root.append(root[0])
+            with self.subTest(part=part), self.assertRaisesRegex(RuntimeError, error):
+                check_docx(archive({**DOCX, part: ET.tostring(root)}))
+
+    def test_docx_content(self):
+        check_docx(archive(DOCX))
+        self.check_change("word/document.xml", PARAGRAPH, PARAGRAPH + "<w:sectPr/>")
+        self.check_change("word/document.xml", "Hello, world!", "Hello, </w:t></w:r><w:r><w:t>world!")
+        with self.assertRaisesRegex(RuntimeError, "Unexpected DOCX text"):
+            self.check_change("word/document.xml", PARAGRAPH, "<w:p/>")
+        for extra in (PARAGRAPH, "<w:tbl/>", "<w:sdt/>", f"<w:tbl>{PARAGRAPH}</w:tbl>"):
+            with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, "single top-level"):
+                self.check_change("word/document.xml", PARAGRAPH, PARAGRAPH + extra)
+        with self.assertRaisesRegex(RuntimeError, "single top-level"):
+            self.check_change("word/document.xml", PARAGRAPH, f"<w:p>{PARAGRAPH}</w:p>")
+
+    def test_unexpected_document_content(self):
+        for tag, extra in (("</w:document>", "<w:body/>"), ("</w:p>", "<w:hyperlink/>"),
+                           ("</w:r>", "<w:drawing/>"), ("</w:r>", "<w:br/>"),
+                           ("</w:r>", "<w:tab/>"), ("</w:t>", "<w:br/>"),
+                           ("</w:r>", "stray text"), ("<w:r>", "stray text"), ("<w:p>", "stray text")):
+            with self.subTest(tag=tag, extra=extra), self.assertRaisesRegex(RuntimeError, "Unexpected DOCX"):
+                self.check_change("word/document.xml", tag, extra + tag)
+
+
 class ArtifactTest(unittest.TestCase):
     def test_class_headers(self):
         header = bytes.fromhex("cafebabe00000037")
-        check_bytecode(archive({"A.class": header, "module-info.class": b"",
+        check_bytecode(archive({"A.class": header, "module-info.class": header,
                                 "META-INF/versions/17/A.class": b""}), require_classes=True)
         with self.assertRaisesRegex(RuntimeError, "Invalid class header"):
             check_bytecode(archive({"A.class": header[:6]}))
         with self.assertRaisesRegex(RuntimeError, "major=61"):
             check_bytecode(archive({"B.class": header[:7] + b"="}))
 
-    def test_docx_content(self):
-        def document(body):
-            xml = ('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-                   f'<w:body>{body}</w:body></w:document>')
-            return archive({"word/document.xml": xml})
-
-        paragraph = "<w:p><w:r><w:t>Hello, world!</w:t></w:r></w:p>"
-        check_docx(document(paragraph))
-        with self.assertRaisesRegex(RuntimeError, "single top-level"):
-            check_docx(document(paragraph * 2))
-        with self.assertRaisesRegex(RuntimeError, "Unexpected DOCX text"):
-            check_docx(document("<w:p/>"))
-        for extra in ("<w:tbl/>", "<w:sdt/>", f"<w:tbl>{paragraph}</w:tbl>"):
-            with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, "single top-level"):
-                check_docx(document(paragraph + extra))
-        check_docx(document(paragraph + "<w:sectPr/>"))
-        with self.assertRaisesRegex(RuntimeError, "single top-level"):
-            check_docx(document(f"<w:p>{paragraph}</w:p>"))
-
-    def test_missing_docx(self):
-        with self.assertRaisesRegex(RuntimeError, "did not create"):
-            check_docx(Path(__file__) / "output.docx")
-
     def test_java_11_overrides_and_module_descriptors(self):
         with self.assertRaisesRegex(RuntimeError, "No base classes"):
-            check_bytecode(archive({"module-info.class": b"", "other/module-info.class": b""}), True)
+            check_bytecode(archive({"module-info.class": bytes.fromhex("cafebabe00000037")}), True)
         for version in (9, 10, 11):
             with self.subTest(version=version), self.assertRaisesRegex(RuntimeError, "major=61"):
                 check_bytecode(archive({f"META-INF/versions/{version}/B.class":
                                         bytes.fromhex("cafebabe0000003d")}))
 
-    def test_build_paths(self):
+    def test_build_directory(self):
         root = Path("repo")
-        pom = ET.fromstring("<project><build><directory>out</directory><finalName>x</finalName></build></project>")
-        self.assertEqual((root / "out/x.jar", root / "out/runtime-classpath.txt"),
-                         build_paths(root, pom, "lib", "1"))
+        self.assertEqual(root / "target", build_directory(root, ET.fromstring("<project/>")))
+        pom = ET.fromstring("<project><build><directory> out </directory></build></project>")
+        self.assertEqual(root / "out", build_directory(root, pom))
         pom.find("build/directory").text = "${project.basedir}/out"
         with self.assertRaisesRegex(RuntimeError, "literal Maven"):
-            build_paths(root, pom, "lib", "1")
+            build_directory(root, pom)
+
+    @patch.dict(os.environ, clear=True)
+    def test_stale_diagnostic_removed_before_pom_checks(self):
+        with smoke_project("<build><finalName>${project.artifactId}</finalName></build>") as root:
+            diagnostic = root / "target/failed-readme-output.docx"
+            diagnostic.parent.mkdir()
+            diagnostic.touch()
+            with self.assertRaisesRegex(RuntimeError, "literal Maven finalName"):
+                main()
+            self.assertFalse(diagnostic.exists())
+
+    def test_build_directory_must_fit_one_ci_output_line(self):
+        for directory in (" ", "out\nother=value", "out&#13;other=value"):
+            with self.subTest(directory=directory), self.assertRaisesRegex(RuntimeError, "single-line"):
+                with smoke_project(f"<build><directory>{directory}</directory></build>"):
+                    main(show_build_directory=True)
+
+    @patch.dict(os.environ, EXPECTED_JAVA="11", clear=True)
+    @patch("readme_smoke.check_java")
+    @patch("readme_smoke.subprocess.run")
+    def test_only_keep_current_failed_docx_in_reported_directory(self, run, _check_java):
+        build = "<build><directory>out/my build</directory><finalName>custom</finalName></build>"
+        with smoke_project(build) as root, patch("sys.stdout", new_callable=StringIO) as stdout:
+            directory = root / "out/my build"
+            directory.mkdir(parents=True)
+            diagnostic = directory / "failed-readme-output.docx"
+            diagnostic.write_bytes(b"old")
+            main(show_build_directory=True)
+            self.assertEqual(str(directory), stdout.getvalue().strip())
+            self.assertEqual(b"old", diagnostic.read_bytes())
+            (directory / "custom.jar").write_bytes(archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
+            (directory / "runtime-classpath.txt").touch()
+
+            invalid = archive({"word/document.xml": DOCX["word/document.xml"]}).getvalue()
+
+            def generate_output(command, **kwargs):
+                if command[-1] == "Main":
+                    self.assertFalse(diagnostic.exists())
+                    (Path(kwargs["cwd"]) / "output.docx").write_bytes(invalid)
+
+            run.side_effect = generate_output
+            with self.assertRaisesRegex(RuntimeError, "Content_Types"):
+                main()
+            self.assertEqual(invalid, diagnostic.read_bytes())
+            run.side_effect = None
+            with self.assertRaisesRegex(RuntimeError, "did not create"):
+                main()
+            self.assertFalse(diagnostic.exists())
 
 
 class RuntimeJarsTest(unittest.TestCase):
@@ -256,6 +381,22 @@ class RuntimeJarsTest(unittest.TestCase):
         self.dependency.write_bytes(archive({"B.class": bytes.fromhex("cafebabe0000003d")}).getvalue())
         with self.assertRaisesRegex(RuntimeError, r"dependency\.jar: B\.class .*major=61"):
             runtime_jars(self.jar, self.classpath)
+
+    def test_validate_library_module_descriptors(self):
+        self.dependency.write_bytes(archive({}).getvalue())
+        header = bytes.fromhex("cafebabe00000037")
+        for name in ("module-info.class", "META-INF/versions/11/module-info.class"):
+            for data, error in ((b"", "Invalid class header"), (bytes.fromhex("cafebabe0000003d"), "major=61")):
+                with self.subTest(name=name, error=error):
+                    self.jar.write_bytes(archive({"A.class": header, name: data}).getvalue())
+                    with self.assertRaisesRegex(RuntimeError, error) as caught:
+                        runtime_jars(self.jar, self.classpath)
+                    self.assertIn(name, str(caught.exception))
+
+    def test_skip_dependency_module_descriptors(self):
+        self.dependency.write_bytes(archive({"module-info.class": b"",
+                                             "META-INF/versions/11/module-info.class": b""}).getvalue())
+        self.assertEqual([self.jar, self.dependency], runtime_jars(self.jar, self.classpath))
 
     def test_ignore_blank_and_trailing_entries(self):
         self.dependency.write_bytes(archive({}).getvalue())
@@ -311,6 +452,15 @@ class RuntimeJarsTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_unreleased_must_precede_all_dated_releases(self):
+        dated = "## 2.10.0 — 2026-02-01\n"
+        for heading in ("Unreleased", "[Unreleased]", "2.9.0 — Unreleased", "[v2.9.0] - Unreleased"):
+            with self.subTest(heading=heading), self.assertRaisesRegex(RuntimeError, "Unreleased.*before"):
+                release_version(dated + f"## {heading}\n## 2.8.0 — 2025-01-01", "2.10.0")
+        for heading in ("Unreleased", "[Unreleased]", "[v2.11.0] - Unreleased"):
+            with self.subTest(heading=heading):
+                self.assertEqual("2.10.0", release_version(f"## {heading}\n" + dated, "2.10.0"))
+
     def test_tag_date_is_for_the_selected_release_only(self):
         self.assertEqual("2.9.0", release_version(CHANGELOG, "2.9.0", "2026-01-01"))
         for date in ("2025-12-31", "2026-01-02"):
@@ -403,10 +553,15 @@ class JavaVersionTest(unittest.TestCase):
     @patch("readme_smoke.subprocess.run")
     @patch("readme_smoke.runtime_jars")
     def test_invalid_expected_java_fails_before_jar_or_tool_checks(self, jars, run):
-        for value in ("11.0.24", "8", "9", "10"):
-            with self.subTest(value=value), patch.dict(os.environ, EXPECTED_JAVA=value):
-                with self.assertRaisesRegex(RuntimeError, "EXPECTED_JAVA must be a major version of 11 or later"):
-                    main()
+        with smoke_project() as root:
+            diagnostic = root / "target/failed-readme-output.docx"
+            diagnostic.parent.mkdir()
+            for value in ("11.0.24", "8", "9", "10"):
+                with self.subTest(value=value), patch.dict(os.environ, EXPECTED_JAVA=value):
+                    diagnostic.touch()
+                    with self.assertRaisesRegex(RuntimeError, "EXPECTED_JAVA must be a major version of 11 or later"):
+                        main()
+                    self.assertFalse(diagnostic.exists())
         jars.assert_not_called()
         run.assert_not_called()
 
@@ -427,14 +582,7 @@ class JavaVersionTest(unittest.TestCase):
     @patch("readme_smoke.check_docx")
     @patch("readme_smoke.subprocess.run")
     def test_pass_line_and_both_version_checks(self, run, docx):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work).resolve()
-            readme = README + "```java\npublic class Main {}\n```\n"
-            (root / "README.md").write_text(readme, encoding="utf-8")
-            (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
-            (root / "pom.xml").write_text(
-                "<project><groupId>example</groupId><artifactId>lib</artifactId>"
-                "<version>2.10.0</version></project>", encoding="utf-8")
+        with smoke_project() as root:
             target = root / "target"
             target.mkdir()
             dependency = target / "dependency.jar"
@@ -442,15 +590,17 @@ class JavaVersionTest(unittest.TestCase):
             (target / "runtime-classpath.txt").write_text(str(dependency), encoding="utf-8")
             library = target / "lib-2.10.0.jar"
             library.write_bytes(archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
-            script = str(root / "scripts/readme_smoke.py")
+            diagnostic = target / "failed-readme-output.docx"
             for env, unchecked in (({}, True), ({"EXPECTED_JAVA": " "}, True), ({"EXPECTED_JAVA": " 11 "}, False)):
                 run.reset_mock()
                 docx.reset_mock()
                 run.side_effect = [subprocess.CompletedProcess([], 0, 'openjdk version "11"'),
                                    subprocess.CompletedProcess([], 0, "javac 11"), None, None]
                 with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
-                    with patch("readme_smoke.__file__", script), patch("sys.stderr", StringIO()) as warnings:
+                    diagnostic.touch()
+                    with patch("sys.stderr", StringIO()) as warnings:
                         main()
+                    self.assertFalse(diagnostic.exists())
                     self.assertEqual(2 if unchecked else 0, warnings.getvalue().count("WARNING"))
                     docx.assert_called_once()
                     commands = [call.args[0] for call in run.call_args_list]
