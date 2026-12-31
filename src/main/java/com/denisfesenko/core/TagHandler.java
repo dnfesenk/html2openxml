@@ -16,9 +16,9 @@ public interface TagHandler {
      * Handles the custom tag within the HTML document and updates the
      * WordprocessingMLPackage content accordingly.
      *
-     * <p>In table cells, only the current cell's blocks are visible. Fetch the main
-     * part and its content from the package on each call. Do not change sections,
-     * clear the document root or replace the main part inside a cell.
+     * <p>In a fragment or table cell, only the current fragment's or cell's blocks
+     * are visible. Fetch the main part and its content from the package on each call.
+     * Do not change sections, clear the document root or replace the main part.
      *
      * @param node          The HTML node representing the custom tag to be processed.
      * @param wordMLPackage The WordprocessingMLPackage to be manipulated

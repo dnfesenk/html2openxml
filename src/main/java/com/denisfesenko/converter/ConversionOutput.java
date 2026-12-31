@@ -63,6 +63,10 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         return detached != null ? detached.getContent() : wordPackage.getMainDocumentPart().getContent();
     }
 
+    boolean isIsolated() {
+        return detached != null;
+    }
+
     private int blockCount() {
         // Allow the handler to report its own validation errors before requiring a main part.
         if (detached == null && wordPackage.getMainDocumentPart() == null) return 0;

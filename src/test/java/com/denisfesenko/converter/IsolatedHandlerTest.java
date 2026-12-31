@@ -58,6 +58,53 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void emptyFragmentSkipsHandlersForTheBodyCreatedByTheParser() throws Exception {
+        var target = converter.convert("original");
+        var custom = new HtmlToOpenXMLConverter(Map.of("body", handler(pkg ->
+                pkg.getMainDocumentPart().addParagraphOfText("body"))));
+        assertTrue(custom.convertFragment("", target).isEmpty());
+        assertEquals("original", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void fragmentListIsIndependentOfTheBodySeenByHandlers() throws Exception {
+        var target = converter.convert("original");
+        var temporary = new AtomicReference<List<Object>>();
+        var custom = withMarker(pkg -> {
+            var main = pkg.getMainDocumentPart();
+            temporary.set(main.getContent());
+            main.addParagraphOfText("handler");
+        });
+        var blocks = custom.convertFragment("start<marker></marker>", target);
+        temporary.get().clear();
+        assertEquals(2, blocks.size());
+        assertEquals("start", TextUtils.getText(blocks.get(0)));
+        assertEquals("handler", TextUtils.getText(blocks.get(1)));
+        assertEquals("original", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void failedFragmentLeavesTheBodyIntactAndAllowsAnotherConversion() throws Exception {
+        var strict = new HtmlToOpenXMLConverter(true);
+        var target = strict.convert("<p>before</p><p><i>after</i></p>");
+        var main = target.getMainDocumentPart();
+        var body = main.getJaxbElement().getBody();
+        var xml = XmlUtils.marshaltoString(body);
+        var last = RunUtils.getCurrentParagraph(target);
+        String invalid = "partial<a href='https://example.org/unused'>link</a>"
+                + "<table><tr><td><table><tr><td><p align='middle'>bad</p></td></tr></table></td></tr></table>";
+        assertThrows(IllegalArgumentException.class, () -> strict.convertFragment(invalid, target));
+        assertSame(body, main.getJaxbElement().getBody());
+        assertSame(last, RunUtils.getCurrentParagraph(target));
+        assertEquals(xml, XmlUtils.marshaltoString(body));
+        var blocks = strict.convertFragment("recovered", target);
+        assertEquals("recovered", TextUtils.getText(blocks.get(0)));
+        assertEquals(xml, XmlUtils.marshaltoString(body));
+        strict.convert("-continued", target);
+        assertEquals("after-continued", TextUtils.getText(last));
+    }
+
+    @Test
     void failedNestedTableRestoresTheEnclosingCellAndDocument() throws Exception {
         var target = converter.convert("prefix");
         var main = target.getMainDocumentPart();
@@ -422,9 +469,12 @@ class IsolatedHandlerTest {
     @Test
     void subclassRunUtilsWritesStayInTheCellInsideIsolatedOutput() throws Exception {
         var target = converter.convert("prefix");
+        var original = target.getMainDocumentPart().getContent();
+        var prefix = original.get(0);
         var custom = new HtmlToOpenXMLConverter() {
             @Override
             public WordprocessingMLPackage convert(String html, WordprocessingMLPackage pkg) {
+                assertEquals(List.of(prefix), original);
                 var cell = RunUtils.getCurrentParagraph(pkg);
                 assertSame(cell, pkg.getMainDocumentPart().getContent().get(0));
                 super.convert(html, pkg);
@@ -432,7 +482,7 @@ class IsolatedHandlerTest {
                 return pkg;
             }
         };
-        var blocks = custom.renderBlocks("<p>before</p><table><tr><td>cell</td></tr></table>after", target);
+        var blocks = custom.convertFragment("<p>before</p><table><tr><td>cell</td></tr></table>after", target);
         assertEquals(3, blocks.size());
         assertEquals("before", TextUtils.getText(blocks.get(0)));
         assertEquals("cell", TextUtils.getText(assertInstanceOf(Tbl.class, blocks.get(1))));

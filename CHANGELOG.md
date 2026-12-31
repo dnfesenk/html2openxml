@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- `HtmlToOpenXMLConverter.convertFragment(html, target)` returns ordered blocks for
+  insertion into the target's main document part. Conversion leaves existing body
+  content in place and can add package resources even on failure.
+
 ### Changed
 
 - The built-in converter renders table cells independently without copying all preceding

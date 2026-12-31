@@ -14,6 +14,7 @@ to create Word documents.
 
 - [Installation](#installation)
 - [Usage](#usage)
+- [Inserting HTML fragments](#inserting-html-fragments)
 - [Inline CSS](#inline-css)
 - [Attribute Validation](#attribute-validation)
 - [Supported HTML Elements](#supported-html-elements)
@@ -130,6 +131,42 @@ with status 0 even if conversion or saving fails. For automation, let the except
 
 The Java snippets in later sections are fragments. They assume the imports above and
 a method that declares `throws Docx4JException`.
+
+## Inserting HTML fragments
+
+Use `convertFragment` to choose where paragraphs and tables go in an existing
+document. This example requires the **unreleased** API. It inserts two blocks
+between the original paragraphs.
+
+```java
+var converter = new HtmlToOpenXMLConverter();
+var target = converter.convert("<p>Before</p><p>After</p>");
+var blocks = converter.convertFragment("<h2>Details</h2><p>In the middle</p>", target);
+target.getMainDocumentPart().getContent().addAll(1, blocks);
+target.save(new File("with-fragment.docx"));
+```
+
+Each call returns a new mutable list in document order. Even leading inline text
+starts in the fragment, leaving the existing body and its last paragraph unchanged.
+An empty string produces an empty list without invoking handlers. Passing `null`
+for either argument throws `NullPointerException`.
+
+Insert the blocks only in the **main document part of the same package**. The converter
+adds styles, numbering, images and link relationships there as needed. The list holds
+mutable JAXB objects. Convert again for a second insertion. If conversion fails or
+you decide against inserting the blocks, resources can remain in the package.
+Embedded images still count toward the document limit. Discard the package if
+you need to undo those changes.
+
+Custom handlers must fetch the current body from the package on each call. Direct
+writes, `RunUtils` and nested `convert` calls see just the fragment or current table
+cell. Avoid cached references to the original document and allocate bookmark IDs
+across the whole document, including fragments awaiting insertion. Do not edit live
+sections through the document model, clear the root or replace the main part.
+Discard the package after main part replacement. Custom handlers and tables rendered
+by converter subclasses can reset the [XPath binder](#xpath-queries). Refresh the
+document model after section changes or an XPath rebuild. Use the package from one
+thread at a time.
 
 ## Inline CSS
 
