@@ -266,8 +266,12 @@ class ConversionOutputTest {
             section.getPgSz().setW(null);
             section.getPgMar().setLeft(BigInteger.valueOf(321));
             int width = new PageDimensions(null, section.getPgMar()).getWritableWidthTwips();
-            checkLayout(renderer, target, smallPng(), width);
+            var png = smallPng();
+            checkLayout(renderer, target, png, width);
             assertNull(section.getPgSz().getW());
+
+            section.getPgSz().setW(BigInteger.valueOf(6000));
+            checkLayout(renderer, target, png, new PageDimensions(section).getWritableWidthTwips());
         }
     }
 

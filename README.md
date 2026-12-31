@@ -433,15 +433,17 @@ awaiting insertion. Use the package from one thread at a time.
 For layout, the temporary body gets a copy of the **first section's** settings.
 Edits to the copy are discarded. Make section changes outside fragment and cell
 handlers. Avoid editing live sections through the shared document model.
-After adding, editing or removing sections, or after an XPath
+If you fill in a missing width on the existing first section, the converter uses
+it on the next call without a refresh. For other section changes, or after an XPath
 query rebuilds the document tree, call `document.getDocumentModel().refresh()` before
 the next conversion. This includes adding a section break to a paragraph after
 docx4j cached an empty section list. Without a refresh, cell handlers, tables
 and images can still use the default page dimensions.
 
-If a section contains `w:pgSz` without `w:w`,
-docx4j can fail to build or refresh its model directly. Supply the missing width
-before using that model. The converter's width fallback leaves the XML unchanged.
+If a section contains `w:pgSz` without `w:w`, docx4j can fail to build or refresh
+its model directly. The converter's fallback leaves the XML unchanged. If you
+read page dimensions directly from docx4j, supply any missing widths and refresh
+the model first. Its cached dimensions can still contain the fallback width.
 
 Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
 `convert` unchanged. This lets overrides write directly to the main part. During

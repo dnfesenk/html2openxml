@@ -333,6 +333,20 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void appendUsesNewlySuppliedFirstSectionWidthWithoutRefreshingTheModel() throws Exception {
+        var target = twoSections();
+        var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+        first.getPgSz().setW(null);
+        var image = oversizedImage();
+        converter.convertFragment(image, target);
+        assertNull(first.getPgSz().getW());
+
+        first.getPgSz().setW(BigInteger.valueOf(6000));
+        converter.convert("<p>" + image + "</p>", target);
+        assertEquals(6000 * 635L, imageWidth(RunUtils.getCurrentParagraph(target)));
+    }
+
+    @Test
     void missingLastWidthKeepsTheFirstSectionAcrossSubclassCellsAndAppends() throws Exception {
         var target = twoSections();
         var main = target.getMainDocumentPart();

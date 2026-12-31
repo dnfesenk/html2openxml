@@ -98,9 +98,8 @@ public final class SectionLayout {
             // Default just the paper size, retaining the section's margins and gutter.
             return new PageDimensions(null, first.getPgMar()).getWritableWidthTwips();
         }
-        var dimensions = !sections.isEmpty() && sections.get(0).getSectPr() == first
-                ? sections.get(0).getPageDimensions() : new PageDimensions(first);
-        return dimensions.getWritableWidthTwips();
+        // Cached dimensions can still refer to the fallback copy after the caller supplies a width.
+        return new PageDimensions(first).getWritableWidthTwips();
     }
 
     public void restoreAfterCallback() {
