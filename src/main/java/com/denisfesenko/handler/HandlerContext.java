@@ -1,7 +1,7 @@
 package com.denisfesenko.handler;
 
+import com.denisfesenko.internal.SectionLayout;
 import com.denisfesenko.util.RunUtils;
-import org.docx4j.model.structure.PageDimensions;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 
@@ -24,8 +24,6 @@ final class HandlerContext {
         if (main != null && (!main.isUnmarshalled() || main.getJaxbElement().getBody() == null)) {
             main.getContent();
         }
-        var sections = target.getDocumentModel().getSections();
-        var dimensions = sections.isEmpty() ? new PageDimensions() : sections.get(0).getPageDimensions();
-        return dimensions.getWritableWidthTwips();
+        return new SectionLayout(target).writableWidthTwips();
     }
 }

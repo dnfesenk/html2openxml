@@ -19,6 +19,8 @@
 
 - Tables and embedded images use docx4j's default page dimensions when the target
   lacks section settings, including when its main part has no document root yet.
+  They respect a body section added after docx4j cached an empty section list and
+  use the default paper width when a section omits it.
 - Custom handlers that query the document with XPath now preserve hyperlink boundaries,
   list numbering and spaces after inline content when docx4j rebuilds the document tree.
 - List items that start with a custom tag preserve the space between text written

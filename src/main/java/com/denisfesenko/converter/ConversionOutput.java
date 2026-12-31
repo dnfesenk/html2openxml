@@ -1,5 +1,6 @@
 package com.denisfesenko.converter;
 
+import com.denisfesenko.internal.SectionLayout;
 import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.XmlUtils;
@@ -19,7 +20,7 @@ import java.util.Objects;
 
 /** One traversal's block destination. Parts and relationships always belong to the supplied package. */
 final class ConversionOutput implements ContentAccessor, AutoCloseable {
-    // See RunUtils.OUTPUT_KEY and TableHandler. A Tc requests cell rendering,
+    // See RunUtils.OUTPUT_KEY and HandlerContext. A Tc requests cell rendering,
     // a ConversionOutput scopes traversal, and a MainDocumentPart scopes direct writes.
     private static final String KEY = RunUtils.class.getName() + ".output";
     // KEY changes for each cell and callback. Keep the enclosing fragment visible across both.
@@ -147,14 +148,9 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
 
         main.getContent(); // Materialize the document and body for a lazily loaded part.
         // docx4j caches sections on first access. Bind the model to the original page dimensions.
-        var model = wordPackage.getDocumentModel();
-        var sections = model.getSections();
+        var layout = new SectionLayout(wordPackage);
         var original = main.getJaxbElement();
-        // The model can still hold the previous section after XPath or a body edit.
-        // A lone paragraph section is authoritative only if the body has none.
-        var last = original.getBody().getSectPr();
-        var section = sections.isEmpty() || (sections.size() == 1 && last != null)
-                ? last : sections.get(0).getSectPr();
+        var section = layout.firstSection();
         detached.setSectPr(section == null ? null : XmlUtils.deepCopy(section));
 
         var temporary = RunUtils.getObjectFactory().createDocument();
@@ -200,9 +196,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
             // Returned blocks must not keep a temporary document alive through their parent chain.
             detached.setParent(null);
             detached.setSectPr(null);
-            // docx4j refresh() replaces the section list. Only rescan the restored document
-            // if the handler rebuilt the model against the temporary body.
-            if (model.getSections() != sections) model.refresh();
+            layout.restoreAfterCallback();
         }
     }
 

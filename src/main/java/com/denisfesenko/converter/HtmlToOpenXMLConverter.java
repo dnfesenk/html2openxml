@@ -119,6 +119,8 @@ public class HtmlToOpenXMLConverter {
 
     /**
      * Converts the given HTML content into a WordprocessingMLPackage.
+     * Tables and embedded images use docx4j's default page dimensions when there
+     * are no sections, or the default paper width if the page size omits it.
      *
      * <p>Custom handlers inside table cells can reset the docx4j XPath binder.
      * The next XPath query can rebuild the JAXB tree even with {@code refreshXmlFirst=false}.
@@ -164,7 +166,8 @@ public class HtmlToOpenXMLConverter {
      * target. Use the blocks only in that same main part. Even on failure,
      * added parts and relationships can remain and images count toward the document limit.
      * Discard the package if rollback is required.
-     * Tables and images use docx4j's default page dimensions when there are no sections.
+     * Tables and embedded images use docx4j's default page dimensions when there
+     * are no sections, or the default paper width if the page size omits it.
      * Layout can initialize a new main part's document and body.
      *
      * <p>Custom handlers must fetch the current body on each call. It contains only

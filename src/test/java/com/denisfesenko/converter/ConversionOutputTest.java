@@ -242,43 +242,88 @@ class ConversionOutputTest {
 
     @Test
     void tablesAndImagesUseDefaultDimensionsWithoutAddingSections() throws Exception {
-        var document = converter.convert("<p>original</p>");
-        document.getMainDocumentPart().getJaxbElement().getBody().setSectPr(null);
-        var png = smallPng();
-        String image = "<img width='5000' src='data:image/png;base64," + Base64.getEncoder().encodeToString(png) + "'>";
-        String html = "<table><tr><td>cell</td></tr></table>" + image;
-        int width = new PageDimensions().getWritableWidthTwips();
-        for (var target : List.of(document, roundTrip(document))) {
-            var main = target.getMainDocumentPart();
-            var original = main.getContent().get(0);
-            var xml = XmlUtils.marshaltoString(main.getJaxbElement());
-            var blocks = converter.convertFragment(html, target);
-            assertEquals(List.of(original), main.getContent());
-            assertEquals(xml, XmlUtils.marshaltoString(main.getJaxbElement()));
-            assertEquals(2, blocks.size());
-            var table = assertInstanceOf(Tbl.class, blocks.get(0));
-            assertEquals(BigInteger.valueOf(width), table.getTblGrid().getGridCol().get(0).getW());
-            var run = (R) ((P) blocks.get(1)).getContent().get(0);
-            var drawing = (Drawing) run.getContent().get(0);
-            assertEquals(width * 635L, ((Inline) drawing.getAnchorOrInline().get(0)).getExtent().getCx());
-
-            main.getContent().addAll(blocks);
-            var reopened = roundTrip(target);
-            var root = reopened.getMainDocumentPart().getJaxbElement();
-            assertNull(root.getBody().getSectPr());
-            assertEquals("originalcell", TextUtils.getText(root));
-            assertImage(reopened, root.getBody().getContent().get(2), png);
+        for (var renderer : List.of(converter, new HtmlToOpenXMLConverter() { })) {
+            var document = converter.convert("<p>original</p>");
+            document.getMainDocumentPart().getJaxbElement().getBody().setSectPr(null);
+            for (var target : List.of(document, roundTrip(document))) {
+                var png = smallPng();
+                var blocks = checkLayout(renderer, target, png, new PageDimensions().getWritableWidthTwips());
+                target.getMainDocumentPart().getContent().addAll(blocks);
+                var reopened = roundTrip(target);
+                var root = reopened.getMainDocumentPart().getJaxbElement();
+                assertNull(root.getBody().getSectPr());
+                assertEquals("originalcell", TextUtils.getText(root));
+                assertImage(reopened, root.getBody().getContent().get(2), png);
+            }
         }
     }
 
     @Test
+    void missingPageWidthUsesDefaultPaperWithTheOriginalMargins() throws Exception {
+        for (var renderer : List.of(converter, new HtmlToOpenXMLConverter() { })) {
+            var target = converter.convert("original");
+            var section = target.getMainDocumentPart().getJaxbElement().getBody().getSectPr();
+            section.getPgSz().setW(null);
+            section.getPgMar().setLeft(BigInteger.valueOf(321));
+            int width = new PageDimensions(null, section.getPgMar()).getWritableWidthTwips();
+            checkLayout(renderer, target, smallPng(), width);
+            assertNull(section.getPgSz().getW());
+        }
+    }
+
+    @Test
+    void newlyAddedBodySectionTakesPrecedenceOverCachedEmptySections() throws Exception {
+        var target = converter.convert("original");
+        var body = target.getMainDocumentPart().getJaxbElement().getBody();
+        var section = body.getSectPr();
+        body.setSectPr(null);
+        var png = smallPng();
+        checkLayout(converter, target, png, new PageDimensions().getWritableWidthTwips());
+        assertTrue(target.getDocumentModel().getSections().isEmpty());
+        section.getPgSz().setW(BigInteger.valueOf(6000));
+        section.getPgMar().setLeft(BigInteger.ZERO);
+        section.getPgMar().setRight(BigInteger.ZERO);
+        body.setSectPr(section);
+        checkLayout(converter, target, png, 6000);
+    }
+
+    private static String tableAndImage(byte[] png) {
+        return "<table><tr><td>cell</td></tr></table><img width='5000' src='data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(png) + "'>";
+    }
+
+    private static List<Object> checkLayout(HtmlToOpenXMLConverter renderer, WordprocessingMLPackage target,
+                                            byte[] png, int width) {
+        var main = target.getMainDocumentPart();
+        var original = main.getContent().get(0);
+        var xml = XmlUtils.marshaltoString(main.getJaxbElement());
+        var blocks = renderer.convertFragment(tableAndImage(png), target);
+        assertEquals(List.of(original), main.getContent());
+        assertEquals(xml, XmlUtils.marshaltoString(main.getJaxbElement()));
+        assertEquals(2, blocks.size());
+        var table = assertInstanceOf(Tbl.class, blocks.get(0));
+        assertEquals(BigInteger.valueOf(width), table.getTblGrid().getGridCol().get(0).getW());
+        var run = (R) ((P) blocks.get(1)).getContent().get(0);
+        var drawing = (Drawing) run.getContent().get(0);
+        assertEquals(width * 635L, ((Inline) drawing.getAnchorOrInline().get(0)).getExtent().getCx());
+        return blocks;
+    }
+
+    @Test
     void layoutWorksWithAnUninitializedMainPart() throws Exception {
+        for (boolean hasRoot : List.of(true, false)) {
+            checkUninitializedMainPart(hasRoot);
+        }
+    }
+
+    private void checkUninitializedMainPart(boolean hasRoot) throws Exception {
         String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(smallPng()) + "'>";
         for (String html : List.of("<table><tr><td>cell</td></tr></table>", image)) {
             for (boolean fragment : List.of(true, false)) {
                 var target = new WordprocessingMLPackage();
                 var main = new MainDocumentPart();
                 target.addTargetPart(main);
+                if (hasRoot) main.setJaxbElement(RunUtils.getObjectFactory().createDocument());
                 if (fragment) {
                     assertEquals(1, converter.convertFragment(html, target).size());
                     assertTrue(main.getContent().isEmpty());

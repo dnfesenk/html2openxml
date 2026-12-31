@@ -2,6 +2,7 @@ package com.denisfesenko.handler;
 
 import com.denisfesenko.converter.HtmlToOpenXMLConverter;
 import com.denisfesenko.core.TagHandler;
+import com.denisfesenko.internal.SectionLayout;
 import com.denisfesenko.util.CellWrapper;
 import com.denisfesenko.util.Constants;
 import com.denisfesenko.util.ConverterUtils;
@@ -371,12 +372,9 @@ public class TableHandler implements TagHandler {
         var content = main.getContent();
         var original = main.getJaxbElement();
         var body = original.getBody();
-        var model = target.getDocumentModel();
-        var sections = model.getSections();
+        var layout = new SectionLayout(target);
         var last = body.getSectPr();
-        // A lone section can be in a paragraph if the body has no section of its own.
-        var first = sections.isEmpty() || (sections.size() == 1 && last != null)
-                ? last : sections.get(0).getSectPr();
+        var first = layout.firstSection();
         var saved = new ArrayList<>(content);
         var previous = target.getUserData(OUTPUT_KEY);
         // Route RunUtils writes from the override to the cleared main part, even
@@ -404,7 +402,7 @@ public class TableHandler implements TagHandler {
             if (!main.isUnmarshalled() || main.getJaxbElement() != original) main.setJaxbElement(original);
             ConverterUtils.replaceListContent(content, saved);
             // A refresh while the prefix was absent omitted any sections defined in it.
-            if (model.getSections() != sections) model.refresh();
+            layout.restoreAfterCallback();
         }
     }
 

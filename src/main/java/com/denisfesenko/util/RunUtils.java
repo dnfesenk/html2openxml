@@ -115,7 +115,7 @@ public final class RunUtils {
         return type == null ? "paragraph" : type;
     }
 
-    // Keep in sync with ConversionOutput and TableHandler. The value is a Tc
+    // Keep in sync with ConversionOutput and HandlerContext. The value is a Tc
     // awaiting conversion, the current ConversionOutput, or the MainDocumentPart
     // exposed to a cell handler or converter override (including nested appends).
     private static final String OUTPUT_KEY = RunUtils.class.getName() + ".output";

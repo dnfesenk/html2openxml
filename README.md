@@ -155,9 +155,11 @@ with `convert`. A comment alone produces no blocks by default, but a custom
 argument throws `NullPointerException`. A package without a main document part
 raises `IllegalArgumentException` even for empty input.
 
-Tables and embedded images use the first section's writable width. If the document
-has no section settings, the converter uses docx4j's default page dimensions without
-adding a section. Layout can initialize a new main part's empty document and body.
+The converter sizes table columns from the first section's writable width and
+limits embedded images to that width. Without section settings it uses docx4j's
+default page dimensions. If the page size omits the width, it uses the default
+paper width with the section's margins. Neither fallback adds or edits section
+settings. Layout can initialize a new main part's empty document and body.
 
 Insert the blocks only in the **main document part of the same package**. The converter
 adds styles, numbering, images and link relationships there as needed. The list holds
@@ -419,7 +421,10 @@ awaiting insertion. Use the package from one thread at a time.
   document with the background, `mc:Ignorable` and its namespace bindings. Edits to
   these properties are discarded, including in nested cells. If inserted blocks need
   additional ignorable prefixes, set `mc:Ignorable` and the corresponding namespace
-  bindings on the target document itself outside the handler.
+  bindings on the target document itself outside the handler. Use
+  `org.docx4j.jaxb.McSourceBindings.set(root, bindings)` with the target's JAXB
+  document root and a map of prefixes to namespace URIs. Include existing bindings
+  in the map because `set` replaces them.
 - **`convert`** on the built-in converter gives cell handlers a temporary document
   with the same properties. It applies edits and removals when a handler returns
   successfully. If you replace the document root, carry over these properties to keep them.
@@ -430,7 +435,9 @@ handlers. Avoid editing live sections through the shared document model.
 After adding, editing or removing sections, or after an XPath
 query rebuilds the document tree, call `document.getDocumentModel().refresh()` before
 the next conversion. Otherwise docx4j can use stale settings for cell handlers,
-table widths and image sizing.
+table widths and image sizing. If a section contains `w:pgSz` without `w:w`,
+docx4j can fail to build or refresh its model directly. Supply the missing width
+before using that model. The converter's width fallback leaves the XML unchanged.
 
 Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
 `convert` unchanged. This lets overrides write directly to the main part. During
