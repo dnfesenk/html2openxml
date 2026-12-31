@@ -180,6 +180,21 @@ can escape or replace cell text repeatedly. See
 [handlers in fragments and table cells](#handlers-in-fragments-and-table-cells)
 for the temporary body and document metadata rules.
 
+### Replacing a Word content control
+
+The **unreleased** `replaceContentControl(document, tag, html)` method fills one
+Rich Text Content Control directly in the main document body. Use the **Tag** field
+in Word's control properties. Matching includes case and spaces and ignores the
+title (alias). Nested controls, table cells, headers, footers and inline placeholders
+are outside the search.
+
+The converter rejects blank tags, missing or duplicate matches, locked or data-bound
+controls and other control types before rendering. Each call replaces the previous
+blocks, keeps the control and its formatting, and clears the placeholder display
+flag. An empty fragment leaves one empty paragraph. If rendering fails, the original
+control content remains in place. As with `convertFragment`, the package can retain
+new styles, numbering, images and relationships even on failure.
+
 ## Inline CSS
 
 Since 2.1.0, the converter supports inline text styles, including styles that rich text editors commonly produce.

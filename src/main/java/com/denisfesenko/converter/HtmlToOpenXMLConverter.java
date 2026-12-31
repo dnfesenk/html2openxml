@@ -207,6 +207,45 @@ public class HtmlToOpenXMLConverter {
     }
 
     /**
+     * Replaces the contents of one rich text content control directly in the main document body.
+     * Matches the Word Tag ({@code w:tag}) exactly, including case and whitespace. The alias,
+     * inline controls, nested controls, table cells, headers and footers are ignored.
+     * The control keeps its properties and formatting except for the placeholder display flag.
+     * Each call replaces all previous blocks. An empty fragment leaves one empty paragraph.
+     *
+     * <p>The target is validated before {@link #convertFragment(String, WordprocessingMLPackage)}
+     * runs. If conversion fails, the original control content and placeholder state remain intact.
+     * The same handler restrictions and package side effects apply as for fragment conversion.
+     * Styles, numbering, images and relationships can remain even on failure. Discard the
+     * package if those changes must also be rolled back.
+     *
+     * @param document destination package with a main document part
+     * @param tag nonblank Word tag of the control
+     * @param html replacement HTML, possibly empty
+     * @throws NullPointerException if any argument is null
+     * @throws IllegalArgumentException if the tag is blank, the main part is missing, the tag
+     *         matches zero or multiple top-level block controls, the control is locked,
+     *         data-bound or not rich text, or fragment validation fails
+     * @throws IllegalStateException if fragment conversion encounters a package or handler error
+     */
+    public void replaceContentControl(WordprocessingMLPackage document, String tag, String html) {
+        Objects.requireNonNull(document, "document");
+        Objects.requireNonNull(tag, "tag");
+        Objects.requireNonNull(html, "html");
+        var control = ContentControls.requireRichText(document.getMainDocumentPart(), tag);
+        var blocks = convertFragment(html, document);
+        // docx4j checks the blocks when they are added. Keep the old content until that succeeds.
+        var replacement = RunUtils.getObjectFactory().createSdtContentBlock();
+        if (blocks.isEmpty()) {
+            replacement.getContent().add(RunUtils.getObjectFactory().createP());
+        } else {
+            replacement.getContent().addAll(blocks);
+        }
+        control.setSdtContent(replacement);
+        control.getSdtPr().setShowingPlcHdr(false);
+    }
+
+    /**
      * Renders a fragment or cell. A replacement body supplies the new blocks on success.
      * A cell renderer must supply a trailing paragraph when needed.
      */
