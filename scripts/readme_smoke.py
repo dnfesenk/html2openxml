@@ -47,15 +47,20 @@ def markdown_blocks(text, *, other_headings=False):
     """Yield visible headings and fenced examples, preserving comments inside code."""
     fence = None
     comment = False
-    # Only a whole paragraph can be a standalone underlined release heading.
+    list_indent = 0
+    document = "CHANGELOG.md" if other_headings else "README.md"
+    # Only check for single-line setext headings at the start of a paragraph.
     paragraph_start = True
     underline = re.compile(r" {0,3}(?:=+|-+)\s*")
     # splitlines() would turn invalid characters inside snippets into newlines.
     source = re.split(r"\r\n|\r|\n", text)
     for index, line in enumerate(source):
+        location = f"{document} line {index + 1}"
         if fence:
             closing = line.strip()
             if closing.startswith(fence) and not closing.strip(fence[0]) and not line.startswith("    "):
+                if re.match(r" *\t", line):
+                    raise RuntimeError(f"{location}: replace tab indentation on the closing fence with 0–3 spaces")
                 yield "code", language, "\n".join(lines) + "\n"
                 fence = None
                 paragraph_start = True
@@ -63,28 +68,55 @@ def markdown_blocks(text, *, other_headings=False):
                 lines.append(line)
             continue
 
-        # Only block comments may span lines. Inline code can contain literal <!--.
-        while comment or line.lstrip().startswith("<!--"):
-            if not comment:
-                line = line.lstrip()[4:]
-            _, end, line = line.partition("-->")
-            comment = not end
-            if comment:
-                break
+        if list_indent and not comment and line.strip() and not line.startswith(" " * list_indent):
+            list_indent = 0
+
+        # GitHub includes the whole closing line in the HTML block.
+        stripped = line.lstrip(" \t")
+        if not comment and stripped.startswith("<!--"):
+            if not re.match(r"^ {0,3}<!--", line):
+                raise RuntimeError(f"{location}: indent HTML comments with at most three spaces")
+            if stripped.startswith(("<!-->", "<!--->")):
+                raise RuntimeError(f"{location}: unsupported HTML comment opener. Use <!-- note -->")
+            line = stripped[4:]
+            comment = True
         if comment:
+            _, end, tail = line.partition("-->")
+            if tail.strip(" \t"):
+                raise RuntimeError(f"{location}: move text after --> to a new line")
+            comment = not end
+            paragraph_start = True
             continue
-        opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line)
+
+        if re.match(r"^ {0,3}<(pre|script|style|textarea|div|details|table)(?=[ \t>]|$)", line, re.I):
+            raise RuntimeError(f"{location}: raw HTML blocks are unsupported. Use fenced code for HTML examples")
+
+        # A horizontal rule can resemble a list marker or the title above an underline.
+        if re.fullmatch(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*", line):
+            paragraph_start = True
+            continue
+
+        # Recognize a fence on a list marker or indented under a simple list item.
+        item = re.match(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+", line)
+        if item:
+            list_indent = item.end()
+        opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line[list_indent:])
         if opening and not (opening[1][0] == "`" and "`" in opening[2]):
+            if list_indent:
+                raise RuntimeError(f"{location}: put fenced code blocks outside lists")
             fence, info = opening.groups()
             words = info.partition("{")[0].lower().split()
             language = words[0] if words else ""
             lines = []
             continue
         heading = re.match(r"^ {0,3}(#{1,6})\s+(.+)", line.rstrip())
-        if heading and (other_headings or len(heading[1]) <= 2):
-            yield "heading", heading[1], re.sub(r"\s+#+$", "", heading[2])
-        elif (other_headings and paragraph_start and re.match(r"^ {0,3}\S", line)
+        if heading:
+            if other_headings or len(heading[1]) <= 2:
+                yield "heading", heading[1], re.sub(r"\s+#+$", "", heading[2])
+        elif (paragraph_start and not item and re.match(r"^ {0,3}[^\s>]", line)
               and index + 1 < len(source) and underline.fullmatch(source[index + 1])):
+            if not other_headings:
+                raise RuntimeError(f"{location}: unsupported setext heading. Use ## or ### instead")
             yield "heading", "setext", line.strip()
         paragraph_start = not line.strip() or bool(heading) or bool(underline.fullmatch(line))
     if fence:
