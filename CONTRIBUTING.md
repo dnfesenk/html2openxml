@@ -104,22 +104,23 @@ starting with `${project.basedir}/` or `${basedir}/`. Avoid artifact glob charac
 
 ## README example conventions
 
-The smoke checker reads a limited Markdown subset. It flags common unsupported forms,
-but it cannot detect every case. Follow these conventions even outside the examples
-so that the checker can find the right sections.
+The smoke checker supports the same limited Markdown subset in `README.md` and
+`CHANGELOG.md`. It flags common unsupported forms, but it cannot detect every case.
 
-- Use top-level `## Installation` and `## Usage` headings. The next `#` or `##`
+- In the README, use top-level `## Installation` and `## Usage` headings. The next `#` or `##`
   heading ends the section. Use `###` for subsections. Setext headings (underlined
   with `=` or `-`) are unsupported.
-- Keep code blocks outside lists. Open a fence with at least three backticks or
-  tildes and a language name. Close it with at least as many of the same character.
+- Keep code blocks outside lists and block quotes. Open a fence with at least three
+  backticks or tildes and a language name. Close it with at least as many of the same character.
   Indent fences with zero to three spaces. Tab-indented closing fences are unsupported.
 - Start block comments with `<!--` after at most three spaces. Avoid `<!-->`,
   `<!--->` and openers indented by four or more spaces. Leave only spaces or tabs
   after `-->` on its line. GitHub treats the rest of that line as part of the HTML
   block, so start any following Markdown on a new line.
-- Avoid raw HTML blocks such as `<pre>` outside fenced code. The checker can mistake
-  their contents for headings or examples.
+- Use Markdown for layout and fenced code for HTML examples. The checker rejects
+  raw HTML blocks starting with `<pre>`, `<script>`, `<style>`, `<textarea>`, `<div>`,
+  `<details>` or `<table>`. It can mistake headings or examples inside other raw
+  HTML blocks for Markdown.
 
 Keep the first Java example under Usage in the default package with a public class
 named `Main`.

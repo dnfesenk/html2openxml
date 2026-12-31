@@ -43,6 +43,18 @@ RELATED_PARTS = {
 }
 
 
+def possible_setext_title(line):
+    """Exclude common blocks that can precede a horizontal rule."""
+    if not re.match(r"^ {0,3}[^\s>]", line):
+        return False
+    title = line.strip()
+    # Link and footnote definitions or HTML can start their own blocks.
+    if re.match(r"\[[^\]]+\]:|</?[A-Za-z]", title):
+        return False
+    # Empty ATX headings and list items have no title text.
+    return not re.fullmatch(r"#{1,6}|[-+*]|[0-9]{1,9}[.)]", title)
+
+
 def markdown_blocks(text, *, other_headings=False):
     """Yield visible headings and fenced examples, preserving comments inside code."""
     fence = None
@@ -75,11 +87,13 @@ def markdown_blocks(text, *, other_headings=False):
         stripped = line.lstrip(" \t")
         if not comment and stripped.startswith("<!--"):
             if not re.match(r"^ {0,3}<!--", line):
-                raise RuntimeError(f"{location}: indent HTML comments with at most three spaces")
+                raise RuntimeError(f"{location}: indent HTML comments with at most three spaces "
+                                   "or use fenced code to display a literal comment")
             if stripped.startswith(("<!-->", "<!--->")):
                 raise RuntimeError(f"{location}: unsupported HTML comment opener. Use <!-- note -->")
             line = stripped[4:]
             comment = True
+            comment_location = location
         if comment:
             _, end, tail = line.partition("-->")
             if tail.strip(" \t"):
@@ -89,7 +103,8 @@ def markdown_blocks(text, *, other_headings=False):
             continue
 
         if re.match(r"^ {0,3}<(pre|script|style|textarea|div|details|table)(?=[ \t>]|$)", line, re.I):
-            raise RuntimeError(f"{location}: raw HTML blocks are unsupported. Use fenced code for HTML examples")
+            raise RuntimeError(f"{location}: raw HTML blocks are unsupported. "
+                               "Use Markdown for layout or fenced code for HTML examples")
 
         # A horizontal rule can resemble a list marker or the title above an underline.
         if re.fullmatch(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*", line):
@@ -105,6 +120,7 @@ def markdown_blocks(text, *, other_headings=False):
             if list_indent:
                 raise RuntimeError(f"{location}: put fenced code blocks outside lists")
             fence, info = opening.groups()
+            fence_location = location
             words = info.partition("{")[0].lower().split()
             language = words[0] if words else ""
             lines = []
@@ -113,16 +129,18 @@ def markdown_blocks(text, *, other_headings=False):
         if heading:
             if other_headings or len(heading[1]) <= 2:
                 yield "heading", heading[1], re.sub(r"\s+#+$", "", heading[2])
-        elif (paragraph_start and not item and re.match(r"^ {0,3}[^\s>]", line)
-              and index + 1 < len(source) and underline.fullmatch(source[index + 1])):
+        elif (paragraph_start and not item and index + 1 < len(source)
+              and underline.fullmatch(source[index + 1]) and source[index + 1].startswith(" " * list_indent)
+              and possible_setext_title(line)):
             if not other_headings:
-                raise RuntimeError(f"{location}: unsupported setext heading. Use ## or ### instead")
+                raise RuntimeError(f"{location}: unsupported setext heading. "
+                                   "Use # for a title, ## for a section or ### for a subsection")
             yield "heading", "setext", line.strip()
         paragraph_start = not line.strip() or bool(heading) or bool(underline.fullmatch(line))
     if fence:
-        raise RuntimeError("Unclosed code fence")
+        raise RuntimeError(f"{fence_location}: Unclosed code fence. Indent the closing fence with 0–3 spaces")
     if comment:
-        raise RuntimeError("Unclosed HTML comment")
+        raise RuntimeError(f"{comment_location}: Unclosed HTML comment")
 
 
 def fenced_blocks(readme, heading):

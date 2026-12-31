@@ -189,19 +189,25 @@ class InstallationTest(unittest.TestCase):
 
     def test_readme_subheadings_and_rules_do_not_end_usage(self):
         for text in ("### Example", "#### Example\n---", "Notes\n\n---", "- Item\n---",
-                     "----\n----", "* * *", "> Quote\n---", "    Code\n---"):
+                     "----\n----", "* * *", "> Quote\n---", "    Code\n---",
+                     "- a\n\n  more\n---", '<p align="center">Title</p>\n---', "<br>\n---",
+                     "[ref]: https://example.org\n---", "[^1]: Note\n---", "###\n---", "-\n---"):
             with self.subTest(text=text):
                 readme = f"## Usage\n{text}\n  ```java\nexample\n  ```"
                 self.assertEqual([("java", "example\n")], fenced_blocks(readme, "Usage"))
 
     def test_setext_headings_before_and_inside_sections(self):
-        for text in ("Usage\n---", "Installation\n===", "## Usage\nExample\n  ---"):
-            with self.subTest(text=text), self.assertRaisesRegex(RuntimeError, "setext.*##"):
+        for text, line in (("Usage\n---", 1), ("Installation\n===", 1), ("## Usage\nExample\n  ---", 2)):
+            with self.subTest(text=text), self.assertRaisesRegex(
+                    RuntimeError, rf"README\.md line {line}: .*setext.*##"):
                 fenced_blocks(text, "Usage")
+        with self.assertRaisesRegex(RuntimeError, "setext.*Use # for a title"):
+            fenced_blocks("Title\n===", "Usage")
 
     def test_raw_html_blocks(self):
-        for tag in ("<pre>", '   <PRE class="code">', "<script>", "<details>"):
-            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "line 1.*raw HTML"):
+        for tag in ("<pre>", '   <PRE class="code">', "<script>", "<details>",
+                    '<div align="center">', "<table>", "<style>", "<textarea>"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, r"README\.md line 1: .*raw HTML"):
                 fenced_blocks(f"{tag}\n## Usage\n", "Usage")
 
     def test_tab_indented_closing_fence(self):
@@ -210,7 +216,8 @@ class InstallationTest(unittest.TestCase):
                 fenced_blocks(f"## Usage\n```java\nexample\n{closing}", "Usage")
 
     def test_fences_in_lists(self):
-        for block in ("- ```java", "1. ~~~java", "* Example\n  ```java", "10) Example\n\n    ~~~java"):
+        for block in ("- ```java", "1. ~~~java", "* Example\n  ```java", "10) Example\n\n    ~~~java",
+                      "+ ```java", "-\t```java", "  - Example\n    ```java", "- Example\n  <!-- note -->\n  ```java"):
             with self.subTest(block=block), self.assertRaisesRegex(RuntimeError, "outside lists"):
                 fenced_blocks(f"## Usage\n{block}\n", "Usage")
 
@@ -239,8 +246,10 @@ class InstallationTest(unittest.TestCase):
     def test_missing_or_unclosed_example(self):
         with self.assertRaisesRegex(RuntimeError, "section not found"):
             fenced_blocks("<!--\n## Usage\n-->", "Usage")
-        with self.assertRaisesRegex(RuntimeError, "Unclosed code fence"):
-            fenced_blocks("## Usage\n```java\n", "Usage")
+        for closing in ("", "    ```"):
+            with self.subTest(closing=closing), self.assertRaisesRegex(
+                    RuntimeError, r"README\.md line 2: Unclosed code fence"):
+                fenced_blocks(f"## Usage\n```java\nexample\n{closing}", "Usage")
 
     def test_invalid_changelog_date(self):
         with self.assertRaisesRegex(RuntimeError, "Invalid changelog date"):
@@ -842,6 +851,14 @@ class RuntimeJarsTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_unsupported_markdown_in_changelog(self):
+        for text, line, error in (("<pre>\n## 2.10.0 — 2026-02-01\n</pre>", 1, "raw HTML"),
+                                  ("- ```text\n## 2.10.0 — 2026-02-01\n  ```", 1, "outside lists"),
+                                  ("```\nexample\n\t```\n## 2.10.0 — 2026-02-01", 3, "closing fence")):
+            with self.subTest(text=text), self.assertRaisesRegex(
+                    RuntimeError, rf"CHANGELOG\.md line {line}: .*{error}"):
+                release_version(text, "2.10.0")
+
     def test_paragraph_continuation_is_not_a_standalone_heading(self):
         for first in ("Changes marked", "- Changes marked", "> Changes marked"):
             with self.subTest(first=first):
@@ -849,7 +866,8 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual("2.10.0", release_version(log, "2.10.0"))
 
     def test_underlined_unreleased_at_start_of_new_paragraph(self):
-        for separator in ("", "\n", "Notes\n---\n", "Notes\n~~~\nexample\n~~~\n"):
+        for separator in ("", "\n", "Notes\n---\n", "Notes\n~~~\nexample\n~~~\n",
+                          "Notes\n<!-- note -->\n", "Notes\n<!--\nnote\n-->\n"):
             with self.subTest(separator=separator), self.assertRaisesRegex(RuntimeError, "## Unreleased"):
                 release_version(CHANGELOG + separator + "Unreleased\n---\n", "2.10.0")
 
@@ -944,8 +962,8 @@ class UsageTest(unittest.TestCase):
     def test_comments_and_closing_hashes(self):
         readme = "Literal `<!--`\n   <!--\n## Hidden\n--> \t\n## Usage ##\n```java\npublic class Main {}\n```"
         self.assertEqual("public class Main {}\n", usage_source(readme))
-        with self.assertRaisesRegex(RuntimeError, "Unclosed HTML"):
-            fenced_blocks("<!--\n## Usage", "Usage")
+        with self.assertRaisesRegex(RuntimeError, r"README\.md line 2: Unclosed HTML comment"):
+            fenced_blocks("Notes\n<!--\n## Usage", "Usage")
 
     def test_text_after_block_comment_close(self):
         for comment in ("<!-- note -->", "<!--\n## Hidden\n-->"):
