@@ -47,6 +47,9 @@ def markdown_blocks(text, *, other_headings=False):
     """Yield visible headings and fenced examples, preserving comments inside code."""
     fence = None
     comment = False
+    # Only a whole paragraph can be a standalone underlined release heading.
+    paragraph_start = True
+    underline = re.compile(r" {0,3}(?:=+|-+)\s*")
     # splitlines() would turn invalid characters inside snippets into newlines.
     source = re.split(r"\r\n|\r|\n", text)
     for index, line in enumerate(source):
@@ -55,6 +58,7 @@ def markdown_blocks(text, *, other_headings=False):
             if closing.startswith(fence) and not closing.strip(fence[0]) and not line.startswith("    "):
                 yield "code", language, "\n".join(lines) + "\n"
                 fence = None
+                paragraph_start = True
             else:
                 lines.append(line)
             continue
@@ -79,9 +83,10 @@ def markdown_blocks(text, *, other_headings=False):
         heading = re.match(r"^ {0,3}(#{1,6})\s+(.+)", line.rstrip())
         if heading and (other_headings or len(heading[1]) <= 2):
             yield "heading", heading[1], re.sub(r"\s+#+$", "", heading[2])
-        elif (other_headings and re.match(r"^ {0,3}\S", line) and index + 1 < len(source)
-              and re.fullmatch(r" {0,3}(?:=+|-+)\s*", source[index + 1])):
+        elif (other_headings and paragraph_start and re.match(r"^ {0,3}\S", line)
+              and index + 1 < len(source) and underline.fullmatch(source[index + 1])):
             yield "heading", "setext", line.strip()
+        paragraph_start = not line.strip() or bool(heading) or bool(underline.fullmatch(line))
     if fence:
         raise RuntimeError("Unclosed code fence")
     if comment:

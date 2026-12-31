@@ -369,7 +369,8 @@ class DocxTest(unittest.TestCase):
             ("<Unknown/>", "Unexpected element in DOCX content types"),
             ('<Default Extension=" " ContentType="application/xml"/>', "content type extension"),
             ('<Override PartName="/word/missing.xml" ContentType="application/xml"/>', "missing.xml"),
-            ('<Override PartName="word/document.xml" ContentType="application/xml"/>', "missing part"),
+            # Dropping the first character still names an existing part.
+            ('<Override PartName="xword/document.xml" ContentType="application/xml"/>', "missing part"),
         ):
             with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, error):
                 self.check_change("[Content_Types].xml", "</Types>", extra + "</Types>")
@@ -462,8 +463,14 @@ class DocxTest(unittest.TestCase):
         check_docx(archive({**parts, name: rels.replace("styles.xml", "../word/styles.xml")}))
         external = ('<Relationship Id="rId2" TargetMode="External" Target="https://example.org/" '
                     'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"/>')
-        check_docx(archive({**parts, name: rels.replace("</Relationships>", external + "</Relationships>")}))
+        with_link = rels.replace("</Relationships>", external + "</Relationships>")
+        check_docx(archive({**parts, name: with_link}))
+        image = ('<Relationship Id="rId2" Target="media/missing.png" '
+                 'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"/>')
+        with_image = rels.replace("</Relationships>", image + "</Relationships>")
         for invalid, error in (("<broken", "document.xml.rels"),
+                               (with_image, "missing part word/media/missing.png"),
+                               (with_link.replace(' TargetMode="External"', ""), "Invalid internal.*target"),
                                (rels.replace("<Relationship ", "<Other "), "Invalid DOCX relationship"),
                                (rels.replace("Type=", "Other="), "Invalid DOCX relationship"),
                                (rels.replace("styles.xml", " "), "Missing relationship target"),
@@ -610,6 +617,13 @@ class ArtifactTest(unittest.TestCase):
             self.assertNotEqual(0, result.returncode)
             self.assertIn("Generate the runtime classpath", result.stderr)
             self.assertFalse(diagnostic.exists())
+
+    @patch.dict(os.environ, clear=True)
+    def test_clean_custom_build_directory_needs_no_previous_diagnostic(self):
+        with smoke_project("<build><directory>out</directory></build>") as root:
+            with self.assertRaisesRegex(RuntimeError, "Generate the runtime classpath") as caught:
+                main()
+            self.assertIn(str(root / "out/runtime-classpath.txt"), str(caught.exception))
 
     def test_stale_default_diagnostic_removed_when_build_directory_unknown(self):
         for content, error in (("<invalid", ET.ParseError), (None, FileNotFoundError),
@@ -770,6 +784,17 @@ class RuntimeJarsTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_paragraph_continuation_is_not_a_standalone_heading(self):
+        for first in ("Changes marked", "- Changes marked", "> Changes marked"):
+            with self.subTest(first=first):
+                log = CHANGELOG + f"\n{first}\nUnreleased\n---\n"
+                self.assertEqual("2.10.0", release_version(log, "2.10.0"))
+
+    def test_underlined_unreleased_at_start_of_new_paragraph(self):
+        for separator in ("", "\n", "Notes\n---\n", "Notes\n~~~\nexample\n~~~\n"):
+            with self.subTest(separator=separator), self.assertRaisesRegex(RuntimeError, "## Unreleased"):
+                release_version(CHANGELOG + separator + "Unreleased\n---\n", "2.10.0")
+
     def test_indented_code_before_rule_is_not_a_changelog_heading(self):
         for text in ("Unreleased", "2.9.0 — 2026-01-01"):
             with self.subTest(text=text):
