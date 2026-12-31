@@ -267,6 +267,9 @@ DOCX = {
 STYLES = ("word/styles.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
           "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
           '<styles xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
+THEME = ("word/theme/theme1.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme",
+         "application/vnd.openxmlformats-officedocument.theme+xml",
+         '<theme xmlns="http://schemas.openxmlformats.org/drawingml/2006/main"/>')
 
 
 def docx_with_part(name, relationship, media_type, xml):
@@ -397,9 +400,7 @@ class DocxTest(unittest.TestCase):
             ("word/numbering.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering",
              "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
              '<numbering xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'),
-            ("word/theme/theme1.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme",
-             "application/vnd.openxmlformats-officedocument.theme+xml",
-             '<theme xmlns="http://schemas.openxmlformats.org/drawingml/2006/main"/>'),
+            THEME,
             ("docProps/app.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties",
              "application/vnd.openxmlformats-officedocument.extended-properties+xml",
              '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"/>'),
@@ -486,6 +487,19 @@ class DocxTest(unittest.TestCase):
         root.append(root[0])
         with self.assertRaisesRegex(RuntimeError, "relationship Id"):
             check_docx(archive({**parts, name: ET.tostring(root)}))
+
+    def test_nested_relationships_resolve_relative_to_the_source_part(self):
+        parts = docx_with_part(*THEME)
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+            "</Types>", '<Default Extension="png" ContentType="image/png"/></Types>')
+        parts["word/theme/_rels/theme1.xml.rels"] = """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Target="../media/logo.png"
+                    Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"/>
+            </Relationships>"""
+        check_docx(archive({**parts, "word/media/logo.png": b"image"}))
+        with self.assertRaisesRegex(RuntimeError, "theme1.xml.rels targets missing part word/media/logo.png"):
+            check_docx(archive(parts))
 
     def test_invalid_internal_targets_before_normalization(self):
         parts = docx_with_styles()
@@ -624,6 +638,18 @@ class ArtifactTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Generate the runtime classpath") as caught:
                 main()
             self.assertIn(str(root / "out/runtime-classpath.txt"), str(caught.exception))
+
+    def test_custom_diagnostic_removed_before_java_and_pom_checks(self):
+        invalid_name = "<finalName>${project.artifactId}</finalName>"
+        for java, final_name, error in (("8", "", "EXPECTED_JAVA"), ("11", invalid_name, "literal Maven finalName")):
+            build = f"<build><directory>out</directory>{final_name}</build>"
+            with self.subTest(error=error), smoke_project(build) as root:
+                diagnostic = root / "out/failed-readme-output.docx"
+                diagnostic.parent.mkdir()
+                diagnostic.touch()
+                with patch.dict(os.environ, EXPECTED_JAVA=java, clear=True), self.assertRaisesRegex(RuntimeError, error):
+                    main()
+                self.assertFalse(diagnostic.exists())
 
     def test_stale_default_diagnostic_removed_when_build_directory_unknown(self):
         for content, error in (("<invalid", ET.ParseError), (None, FileNotFoundError),
