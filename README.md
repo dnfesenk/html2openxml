@@ -190,6 +190,44 @@ can escape or replace cell text repeatedly. See
 [handlers in fragments and table cells](#handlers-in-fragments-and-table-cells)
 for the temporary body and document metadata rules.
 
+### Replacing a Word content control
+
+The **unreleased** `replaceContentControl(document, tag, html)` method fills one
+Rich Text Content Control directly in the main document body. Use the **Tag** field
+in Word's control properties. Matching includes case and spaces and ignores the
+title (alias). Nested controls, table cells, headers, footers and inline placeholders
+are outside the search.
+
+Before rendering, the converter rejects blank tags, missing or duplicate matches,
+data bindings and other control types. Prepare the template as follows.
+
+- Clear both locking options in Word's properties for the target and any controls
+  inside it. Even a deletion-only lock (`sdtLocked`) prevents replacement.
+  A `w:lock` without a value defaults to unlocked.
+- Keep section breaks outside the target. Keep complex fields intact, including
+  their separators. Put both ends of each bookmark, comment range, permission
+  range or tracked move range inside the target or both outside. The converter
+  rejects section breaks and unmatched markers inside the target.
+- Replacement removes bookmarks inside the target. Keep bookmarks used by
+  cross-references or internal links elsewhere in the document outside the
+  target so those references continue to work.
+
+The method calls the public [`convertFragment`](#inserting-html-fragments) and
+checks the live target again before replacing its entire content container.
+Transform the HTML once and follow the [handler rules](#handlers-in-fragments-and-table-cells).
+Handler exceptions propagate unchanged. If rendering fails, the original content
+and placeholder state remain intact.
+
+After success, fetch the content list again. The old list is detached. The control
+keeps its properties except for the placeholder display flag. The converter leaves
+the control's formatting in place without copying it to the new runs. An empty
+fragment leaves one empty paragraph.
+
+Tables and images use the first section's width even when the control is in a later
+section. The package can retain styles, numbering, images and relationships after
+success or failure. Images from earlier replacements still count toward the document
+limit, so repeated replacements can reach that limit.
+
 ## Inline CSS
 
 Since 2.1.0, the converter supports inline text styles, including styles that rich text editors commonly produce.

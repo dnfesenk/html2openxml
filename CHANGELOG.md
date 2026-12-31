@@ -4,6 +4,9 @@
 
 ### Added
 
+- `HtmlToOpenXMLConverter.replaceContentControl(document, tag, html)` replaces the
+  contents of one top-level rich text control in the main document body by its
+  exact Word tag. If rendering fails, the control retains its original content.
 - `HtmlToOpenXMLConverter.convertFragment(html, target)` returns ordered blocks for
   insertion into the target's main document part. Conversion leaves existing body
   content in place and can add package resources even on failure. Fragment handlers'
