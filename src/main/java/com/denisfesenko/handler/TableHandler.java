@@ -2,6 +2,7 @@ package com.denisfesenko.handler;
 
 import com.denisfesenko.converter.HtmlToOpenXMLConverter;
 import com.denisfesenko.core.TagHandler;
+import com.denisfesenko.internal.SectionLayout;
 import com.denisfesenko.util.CellWrapper;
 import com.denisfesenko.util.Constants;
 import com.denisfesenko.util.ConverterUtils;
@@ -9,7 +10,6 @@ import com.denisfesenko.util.RunUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.model.table.TblFactory;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
-import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
@@ -31,6 +31,8 @@ import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.TreeMap;
 
+import static com.denisfesenko.handler.HandlerContext.OUTPUT_KEY;
+
 /**
  * This class handles the conversion of HTML tables to WordprocessingMLPackage format.
  */
@@ -40,10 +42,6 @@ public class TableHandler implements TagHandler {
      * Reserved implementation tag for inherited cell styles; not a custom-handler extension point.
      */
     public static final String INHERITED_STYLE_TAG = "html2openxml-inherited-style";
-
-    // See RunUtils.OUTPUT_KEY and ConversionOutput. A Tc requests cell rendering,
-    // a ConversionOutput scopes traversal, and a MainDocumentPart scopes direct writes.
-    private static final String OUTPUT_KEY = RunUtils.class.getName() + ".output";
 
     private static final int MAX_TABLE_GRID_CELLS = 100_000;
 
@@ -132,13 +130,8 @@ public class TableHandler implements TagHandler {
                     .filter(tr -> tr.closest("table") == docTable).collect(java.util.stream.Collectors.toList())));
             int maxCols = getMaxColumns(cellMatrix);
             if (maxCols == 0) return;
-            // A direct handleTag call bypasses the converter's reentry check.
-            // Validate before a nested cell or the destination can reload the saved body.
+            int cellWidthTwips = HandlerContext.writableWidthTwips(wordMLPackage) / maxCols;
             Object output = wordMLPackage.getUserData(OUTPUT_KEY);
-            if (output instanceof MainDocumentPart && !((MainDocumentPart) output).isUnmarshalled()) {
-                throw new IllegalStateException("A handler cleared the document root");
-            }
-            int cellWidthTwips = wordMLPackage.getDocumentModel().getSections().get(0).getPageDimensions().getWritableWidthTwips() / maxCols;
             Tbl table = createTableWithSettings(cellMatrix, maxCols, cellWidthTwips, docTable, wordMLPackage, converter);
             if ("none".equalsIgnoreCase(ConverterUtils.getStyleProperty(docTable.attr(Constants.STYLE), "border"))) {
                 ConverterUtils.setBorderlessStyle(table);
@@ -379,17 +372,15 @@ public class TableHandler implements TagHandler {
         var content = main.getContent();
         var original = main.getJaxbElement();
         var body = original.getBody();
-        var model = target.getDocumentModel();
-        var sections = model.getSections();
+        var layout = new SectionLayout(target);
         var last = body.getSectPr();
-        // A lone section can be in a paragraph if the body has no section of its own.
-        var first = sections.isEmpty() || (sections.size() == 1 && last != null)
-                ? last : sections.get(0).getSectPr();
+        var first = layout.firstSection();
         var saved = new ArrayList<>(content);
         var previous = target.getUserData(OUTPUT_KEY);
         // Route RunUtils writes from the override to the cleared main part, even
         // when the enclosing table belongs to an isolated output.
         target.setUserData(OUTPUT_KEY, main);
+        layout.beforeCallback();
         try {
             // Clearing the prefix hides paragraph sections from a model refresh.
             // Keep the original first page dimensions available to nested tables and images.
@@ -412,7 +403,7 @@ public class TableHandler implements TagHandler {
             if (!main.isUnmarshalled() || main.getJaxbElement() != original) main.setJaxbElement(original);
             ConverterUtils.replaceListContent(content, saved);
             // A refresh while the prefix was absent omitted any sections defined in it.
-            if (model.getSections() != sections) model.refresh();
+            layout.restoreAfterCallback();
         }
     }
 

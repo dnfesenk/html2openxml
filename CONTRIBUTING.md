@@ -75,6 +75,9 @@ try {
   The body must contain one plain paragraph reading `Hello, world!`
   and may end with page layout properties. If a text node starts or ends with a space,
   use `xml:space="preserve"`.
+- It compiles and runs the [fragment example](README.md#inserting-html-fragments)
+  with the imports from Usage. It checks the DOCX package, the four paragraphs
+  in order and the `Heading2` style on the inserted heading.
 
 ## Continuous integration
 
@@ -93,7 +96,7 @@ For local checks, supply `RELEASE_TAG` and `RELEASE_TAG_DATE` together or leave 
 | Java 17 | JDK 17 | Full suite | Run |
 | Java 25 | JDK 25 | Full suite | Skipped |
 
-CI compiles the example with `javac`. It does not exercise the Maven or Gradle launch commands.
+CI compiles both examples with `javac`. It does not exercise the Maven or Gradle launch commands.
 If execution or DOCX validation fails after the example creates a file, look for
 `failed-readme-output.docx` in the job's test reports artifact. Each smoke run clears
 the default `target/` copy before reading the POM and the configured copy once its
@@ -107,9 +110,10 @@ starting with `${project.basedir}/` or `${basedir}/`. Avoid artifact glob charac
 The smoke checker scans all of `README.md` and `CHANGELOG.md` for the same limited
 Markdown subset. It flags common unsupported forms, but it cannot detect every case.
 
-- In the README, use top-level `## Installation` and `## Usage` headings. The next `#` or `##`
-  heading ends the section. Use `###` for subsections. Setext headings (underlined
-  with `=` or `-`) are unsupported. The checker only flags simple single-line titles.
+- In the README, use top-level `## Installation`, `## Usage` and `## Inserting HTML fragments`
+  headings. The next `#` or `##` heading ends the section. Use `###` for subsections.
+  Setext headings (underlined with `=` or `-`) are unsupported. The checker only
+  flags simple single-line titles.
 - Keep code blocks outside lists and block quotes. Open a fence with at least three
   backticks or tildes and a language name. Close it with at least as many of the same character.
   Indent fences with zero to three spaces. Tab-indented closing fences are unsupported.
@@ -123,7 +127,8 @@ Markdown subset. It flags common unsupported forms, but it cannot detect every c
   GitHub renders the following headings and examples as Markdown.
 
 Keep the first Java example under Usage in the default package with a public class
-named `Main`.
+named `Main`. The first Java block under Inserting HTML fragments runs inside a
+method that declares `throws Docx4JException` and must write `with-fragment.docx`.
 
 Installation must contain exactly three fenced examples.
 

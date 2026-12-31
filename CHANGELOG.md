@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- `HtmlToOpenXMLConverter.convertFragment(html, target)` returns ordered blocks for
+  insertion into the target's main document part. Conversion leaves existing body
+  content in place and can add package resources even on failure. Fragment handlers'
+  edits to the temporary background and `mc:Ignorable` are discarded even in table cells.
+
 ### Changed
 
 - The built-in converter renders table cells independently without copying all preceding
@@ -10,6 +17,12 @@
 
 ### Fixed
 
+- Tables and embedded images use docx4j's default page dimensions when the target
+  lacks section settings, including when its main part has no document root yet.
+  They respect a body section added after docx4j cached an empty section list and
+  use the default paper width when a section omits it. If a later section omits
+  its width, tables and images still use the first section after a handler runs
+  or a converter subclass renders a table cell.
 - Custom handlers that query the document with XPath now preserve hyperlink boundaries,
   list numbering and spaces after inline content when docx4j rebuilds the document tree.
 - List items that start with a custom tag preserve the space between text written
@@ -18,8 +31,8 @@
 ### Compatibility notes
 
 - Built-in cell handlers see a copy of the first section's settings. Edits to the
-  copy are discarded. Successful handlers can still change the document background
-  and `mc:Ignorable`. A replacement root must include both properties and the
+  copy are discarded. During `convert`, successful handlers can still change the
+  document background and `mc:Ignorable`. A replacement root must include both properties and the
   namespace bindings to keep them.
   Subclasses also get a temporary first section when the original
   is in the document prefix. Settings changed on a tree rebuilt by XPath in a

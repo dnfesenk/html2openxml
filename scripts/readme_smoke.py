@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify installation coordinates, Java 11 bytecode, the Usage example and DOCX output."""
+"""Verify installation coordinates, Java 11 bytecode and DOCX output from both README examples."""
 
 import argparse
 import os
@@ -471,7 +471,7 @@ def check_docx_package(archive):
     check_relationships(archive, metadata)
 
 
-def check_docx(path):
+def read_document(path):
     if isinstance(path, Path) and not path.is_file():
         raise RuntimeError(f"README example did not create {path}")
     with zipfile.ZipFile(path) as archive:
@@ -479,6 +479,26 @@ def check_docx(path):
         document = docx_part(archive, "word/document.xml", W + "document")
     if [node.tag for node in document] != [W + "body"]:
         raise RuntimeError("Unexpected DOCX structure: expected one document body")
+    return document
+
+
+def check_fragment_docx(path):
+    body = read_document(path)[0]
+    paragraphs = list(body)
+    if paragraphs and paragraphs[-1].tag == W + "sectPr":
+        paragraphs.pop()
+    if len(paragraphs) != 4 or any(p.tag != W + "p" for p in paragraphs):
+        raise RuntimeError("Expected four top-level DOCX paragraphs after fragment insertion")
+    texts = ["".join(t.text or "" for t in p.iter(W + "t")) for p in paragraphs]
+    if texts != ["Before", "Details", "In the middle", "After"]:
+        raise RuntimeError(f"Unexpected fragment paragraph order or text: {texts!r}")
+    style = paragraphs[1].find(f"{W}pPr/{W}pStyle")
+    if style is None or style.get(W + "val") != "Heading2":
+        raise RuntimeError("Expected the inserted heading to use Heading2")
+
+
+def check_docx(path):
+    document = read_document(path)
     body = document[0]
     tags = [node.tag for node in body]
     if tags not in ([W + "p"], [W + "p", W + "sectPr"]):
@@ -558,6 +578,17 @@ def usage_source(readme):
     return examples[0]
 
 
+def fragment_source(readme, usage):
+    blocks = fenced_blocks(readme, "Inserting HTML fragments")
+    snippet = next((code for lang, code in blocks if lang == "java"), None)
+    if not snippet:
+        raise RuntimeError("README fragment Java example not found")
+    imports = "\n".join(re.findall(r"(?m)^[ \t]*import[ \t]+[^;\n]+;", usage))
+    return (imports + "\npublic class FragmentExample {\n"
+            "    public static void main(String[] args) throws Docx4JException {\n"
+            + snippet + "\n    }\n}\n")
+
+
 def build_directory(root, pom):
     build = pom.findtext("{*}build/{*}directory", "target").strip().replace("\\", "/")
     build = re.sub(r"^\$\{(?:project\.)?basedir\}(?=/|$)", ".", build)
@@ -597,6 +628,7 @@ def main(show_build_directory=False):
 
     readme = (root / "README.md").read_text(encoding="utf-8")
     example = usage_source(readme)
+    fragment = fragment_source(readme, example)
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     check_installation(readme, changelog, group, artifact, version,
                        release_tag=os.environ.get("RELEASE_TAG"), tag_date=os.environ.get("RELEASE_TAG_DATE"))
@@ -613,20 +645,25 @@ def main(show_build_directory=False):
         work_dir = Path(work)
         source = work_dir / "Main.java"
         source.write_text(example, encoding="utf-8")
+        fragment_file = work_dir / "FragmentExample.java"
+        fragment_file.write_text(fragment, encoding="utf-8")
         subprocess.run([javac, "--release", "11", "-encoding", "UTF-8", "-cp", classpath,
-                        "-d", work, str(source)], check=True, timeout=300)
-        output = work_dir / "output.docx"
-        try:
-            subprocess.run([java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath)),
-                            "Main"], cwd=work, check=True, timeout=300)
-            check_docx(output)
-        except Exception:
-            if output.is_file():
-                shutil.copyfile(output, diagnostic)
-            raise
+                        "-d", work, str(source), str(fragment_file)], check=True, timeout=300)
+        for entry, filename, check in (("Main", "output.docx", check_docx),
+                                       ("FragmentExample", "with-fragment.docx", check_fragment_docx)):
+            output = work_dir / filename
+            output.unlink(missing_ok=True)
+            try:
+                subprocess.run([java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath)),
+                                entry], cwd=work, check=True, timeout=300)
+                check(output)
+            except Exception:
+                if output.is_file():
+                    shutil.copyfile(output, diagnostic)
+                raise
     note = "" if expected else " (Java version unchecked)"
     print("PASS: installation coordinates and changelog, bytecode <= 55, "
-          f"Java 11 compilation and DOCX content{note}")
+          f"Java 11 compilation and DOCX content for Usage and fragment insertion{note}")
 
 
 if __name__ == "__main__":

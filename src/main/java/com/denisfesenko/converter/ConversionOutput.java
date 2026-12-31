@@ -1,5 +1,6 @@
 package com.denisfesenko.converter;
 
+import com.denisfesenko.internal.SectionLayout;
 import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.XmlUtils;
@@ -19,13 +20,16 @@ import java.util.Objects;
 
 /** One traversal's block destination. Parts and relationships always belong to the supplied package. */
 final class ConversionOutput implements ContentAccessor, AutoCloseable {
-    // See RunUtils.OUTPUT_KEY and TableHandler. A Tc requests cell rendering,
+    // See RunUtils.OUTPUT_KEY and HandlerContext. A Tc requests cell rendering,
     // a ConversionOutput scopes traversal, and a MainDocumentPart scopes direct writes.
     private static final String KEY = RunUtils.class.getName() + ".output";
+    // KEY changes for each cell and callback. Keep the enclosing fragment visible across both.
+    private static final String FRAGMENT_KEY = ConversionOutput.class.getName() + ".fragment";
 
     final WordprocessingMLPackage wordPackage;
     private final Body detached;
     private final Object previous;
+    private final Object previousFragment;
     private Object detachedTree;
 
     static Tc pendingCell(WordprocessingMLPackage wordPackage) {
@@ -48,6 +52,12 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         // A cell handler or converter override can reenter after clearing the
         // root. Check before traversal can trigger a reload from the saved DOCX.
         if (previous instanceof MainDocumentPart) checkHandlerDocument((MainDocumentPart) previous);
+        if (isFragment()) {
+            previousFragment = wordPackage.getUserData(FRAGMENT_KEY);
+            wordPackage.setUserData(FRAGMENT_KEY, this);
+        } else {
+            previousFragment = null;
+        }
         if (detached != null || (previous != null && !(previous instanceof MainDocumentPart))) {
             wordPackage.setUserData(KEY, this);
         }
@@ -55,12 +65,17 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
 
     @Override
     public void close() {
+        if (isFragment()) wordPackage.setUserData(FRAGMENT_KEY, previousFragment);
         if (detached != null || previous != null) wordPackage.setUserData(KEY, previous);
     }
 
     @Override
     public List<Object> getContent() {
         return detached != null ? detached.getContent() : wordPackage.getMainDocumentPart().getContent();
+    }
+
+    private boolean isFragment() {
+        return detached != null && !(previous instanceof Tc);
     }
 
     private int blockCount() {
@@ -133,30 +148,24 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
 
         main.getContent(); // Materialize the document and body for a lazily loaded part.
         // docx4j caches sections on first access. Bind the model to the original page dimensions.
-        var model = wordPackage.getDocumentModel();
-        var sections = model.getSections();
+        var layout = new SectionLayout(wordPackage);
         var original = main.getJaxbElement();
-        // The model can still hold the previous section after XPath or a body edit.
-        // A lone paragraph section is authoritative only if the body has none.
-        var last = original.getBody().getSectPr();
-        var section = sections.isEmpty() || (sections.size() == 1 && last != null)
-                ? last : sections.get(0).getSectPr();
+        var section = layout.firstSection();
         detached.setSectPr(section == null ? null : XmlUtils.deepCopy(section));
 
         var temporary = RunUtils.getObjectFactory().createDocument();
         temporary.setBody(detached);
-        // Preserve document-wide metadata for cell handlers without exposing
-        // the original background to in-place edits from a failing callback.
-        boolean cell = previous instanceof Tc;
+        // Only cells appended by convert may propagate edits to document metadata.
+        boolean commitMetadata = previous instanceof Tc
+                && !(wordPackage.getUserData(FRAGMENT_KEY) instanceof ConversionOutput);
         var ignorable = original.getIgnorable();
-        var bindings = cell ? McSourceBindings.of(original) : null;
-        var background = cell ? backgroundValues(original.getBackground()) : null;
-        if (cell) {
-            temporary.setIgnorable(ignorable);
-            if (bindings != null) McSourceBindings.set(temporary, bindings);
-            if (original.getBackground() != null) temporary.setBackground(XmlUtils.deepCopy(original.getBackground()));
-        }
+        var bindings = McSourceBindings.of(original);
+        var background = commitMetadata ? backgroundValues(original.getBackground()) : null;
+        temporary.setIgnorable(ignorable);
+        if (bindings != null) McSourceBindings.set(temporary, bindings);
+        if (original.getBackground() != null) temporary.setBackground(XmlUtils.deepCopy(original.getBackground()));
         wordPackage.setUserData(KEY, main);
+        layout.beforeCallback();
         try {
             // Setting the root also invalidates the XPath binder for the previous document.
             main.setJaxbElement(temporary);
@@ -168,7 +177,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
                 ConverterUtils.replaceListContent(detached.getContent(), content);
                 detachedTree = new Object();
             }
-            if (cell) {
+            if (commitMetadata) {
                 var current = main.getJaxbElement();
                 // docx4j stores namespace declarations separately from the prefix list.
                 var currentBindings = McSourceBindings.of(current);
@@ -188,9 +197,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
             // Returned blocks must not keep a temporary document alive through their parent chain.
             detached.setParent(null);
             detached.setSectPr(null);
-            // docx4j refresh() replaces the section list. Only rescan the restored document
-            // if the handler rebuilt the model against the temporary body.
-            if (model.getSections() != sections) model.refresh();
+            layout.restoreAfterCallback();
         }
     }
 

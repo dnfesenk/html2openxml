@@ -14,6 +14,7 @@ to create Word documents.
 
 - [Installation](#installation)
 - [Usage](#usage)
+- [Inserting HTML fragments](#inserting-html-fragments)
 - [Inline CSS](#inline-css)
 - [Attribute Validation](#attribute-validation)
 - [Supported HTML Elements](#supported-html-elements)
@@ -130,6 +131,54 @@ with status 0 even if conversion or saving fails. For automation, let the except
 
 The Java snippets in later sections are fragments. They assume the imports above and
 a method that declares `throws Docx4JException`.
+
+## Inserting HTML fragments
+
+Use `convertFragment` to choose where paragraphs and tables go in an existing
+document. This example requires the **unreleased** API. It inserts two blocks
+between the original paragraphs.
+
+```java
+var converter = new HtmlToOpenXMLConverter();
+var target = converter.convert("<p>Before</p><p>After</p>");
+var blocks = converter.convertFragment("<h2>Details</h2><p>In the middle</p>", target);
+target.getMainDocumentPart().getContent().addAll(1, blocks);
+target.save(new File("with-fragment.docx"));
+```
+
+Each call returns a new mutable list in document order. Even leading inline text
+starts in the fragment, leaving the existing body and its last paragraph unchanged.
+Only the empty string skips parsing and returns an empty list without invoking
+handlers. Whitespace alone can produce a paragraph containing a space, just as
+with `convert`. A comment alone produces no blocks by default, but a custom
+`body` handler still runs on the body that jsoup creates. Passing `null` for either
+argument throws `NullPointerException`. A package without a main document part
+raises `IllegalArgumentException` even for empty input.
+
+The converter sizes table columns from the first section's writable width and
+limits embedded images to that width. Without section settings it uses docx4j's
+default page dimensions. If the page size omits the width, it uses the default
+paper width with the section's margins. A missing width in a later section
+doesn't change which section controls layout. Neither fallback adds or edits
+section settings. Layout can initialize a new main part's empty document and body.
+
+Insert the blocks only in the **main document part of the same package**. The converter
+adds styles, numbering, images and link relationships there as needed. The list holds
+mutable JAXB objects. Convert again for a second insertion. If conversion fails or
+you decide against inserting the blocks, resources can remain in the package.
+Embedded images still count toward the document limit. Discard the package if
+you need to undo those changes.
+
+To keep adjacent tables separate in Word, leave a paragraph between them.
+After an XPath query, a table can be wrapped in a `JAXBElement`. Use
+`org.docx4j.XmlUtils.unwrap(block)` before checking its type.
+
+**Transform the HTML once before calling the converter.** Top-level fragment
+rendering bypasses `convert(String, WordprocessingMLPackage)`, but each table cell
+calls it, including nested cells. Applying the same transformation in both overrides
+can escape or replace cell text repeatedly. See
+[handlers in fragments and table cells](#handlers-in-fragments-and-table-cells)
+for the temporary body and document metadata rules.
 
 ## Inline CSS
 
@@ -361,60 +410,80 @@ The tag name `html2openxml-inherited-style` is reserved for internal cell-style 
 cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
 without invoking user handlers for `div` or re-running handlers from outside a table.
 
-### Handlers in table cells
+### Handlers in fragments and table cells
 
 Fetch the main part and its current content from the supplied package on each call.
-The built-in converter gives handlers a temporary body containing only the cell's blocks.
-Direct writes, `RunUtils` calls and nested conversions on that package contribute to the
-cell. Writing through a body or content list cached before conversion can put blocks in
-the document before the table instead. A content list obtained inside a built-in cell
-is detached after conversion. Adding blocks to it later has no effect on the document.
-Allocate identifiers such as bookmark IDs across the entire document. Scanning only
-the visible cell can produce duplicates.
+Direct writes, `RunUtils` and nested `convert` calls contribute to the visible fragment
+or cell. Writing through a cached reference can change the original document or a
+detached body. Allocate bookmark IDs across the entire document, including fragments
+awaiting insertion. Use the package from one thread at a time.
 
-The temporary document includes the background, `mc:Ignorable` and its namespace bindings.
-The converter applies edits and removals when the handler returns successfully.
-If you replace the document root, carry over these properties to keep them.
+- **`convertFragment`**, including on converter subclasses, gives handlers a temporary
+  document with the background, `mc:Ignorable` and its namespace bindings. Edits to
+  these properties are discarded, including in nested cells. If inserted blocks need
+  additional ignorable prefixes, set `mc:Ignorable` and the corresponding namespace
+  bindings on the target document itself outside the handler. Use
+  `org.docx4j.jaxb.McSourceBindings.set(root, bindings)` with the target's JAXB
+  document root and a map of prefixes to namespace URIs. Include existing bindings
+  in the map because `set` replaces them.
+- **`convert`** on the built-in converter gives cell handlers a temporary document
+  with the same properties. It applies edits and removals when a handler returns
+  successfully. If you replace the document root, carry over these properties to keep them.
 
-For layout, handlers see a copy of the **first section's** settings, even when the
-document has several sections. Edits to this copy are discarded. Make section changes
-outside cell handlers. After adding, editing or removing sections, or after an XPath
+For layout, the temporary body gets a copy of the **first section's** settings.
+Tables and images use the original section's width even within a handler that
+edits the copy or adds a section break to the fragment or cell. Edits to the
+copy are discarded. Change the target's sections outside handlers and avoid
+editing live sections through the shared document model.
+If you fill in a missing width on the existing first section, the converter uses
+it on the next call without a refresh. For other section changes, or after an XPath
 query rebuilds the document tree, call `document.getDocumentModel().refresh()` before
-the next conversion. Otherwise docx4j can use stale settings for cell handlers,
-table widths and image sizing.
+the next conversion. This includes adding a section break to a paragraph after
+docx4j cached an empty section list. Without a refresh, cell handlers, tables
+and images can still use the default page dimensions.
+
+If a section contains `w:pgSz` without `w:w`, docx4j can fail to build or refresh
+its model directly. A failed refresh can leave the cached section list incomplete.
+When the target body defines the final section, the converter searches the
+original document for the first section if the cache is empty or contains only
+a different section. It skips this search while a temporary body is visible.
+This search can repeat until a refresh succeeds. The fallback leaves the XML
+unchanged. Supply any missing widths and refresh before reading dimensions
+directly from docx4j, since its cache can still contain the fallback width.
 
 Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
-`convert` unchanged. This lets overrides write directly to the main part. Edits to the
-original document settings can persist. When the first section is defined in a preceding
-paragraph, overrides temporarily see a copy of that section in the body. Edits to this
+`convert` unchanged. This lets overrides write directly to the main part. During
+`convert`, edits to the original document settings can persist. When the first section
+is defined in a preceding paragraph, overrides temporarily see a copy of that section in the body. Edits to this
 copy or to settings on a replacement tree, including one rebuilt by XPath, are discarded.
 
-Adding or replacing the main document part in a cell throws `IllegalStateException`.
+Adding or replacing the main part in a fragment or cell throws `IllegalStateException`.
 If the handler itself throws, its exception propagates. Discard the package after a main
 part replacement because restoring the original shortcut cannot undo relationship changes.
 
 Never clear the main document root with `setJaxbElement(null)`. Leaving it cleared raises
 `IllegalStateException`. The same check applies when accessing blocks through `RunUtils`,
-rendering a table directly with `TableHandler` or starting another conversion.
+rendering a table or embedding an image directly, or starting another conversion.
 Calling docx4j's `getContent()` directly on a cleared part can
-reload the saved document into the cell before the converter can detect the change.
+reload the saved document into the fragment or cell before the converter can detect the change.
 
 If a cell fails, the converter restores the enclosing body and omits the unfinished table.
-Content converted before the table in the same call remains. Earlier handlers' changes
+During `convert`, content appended before the table remains. Earlier handlers' changes
 to the background and `mc:Ignorable` can also remain, along with styles, numbering,
 images and relationships. Those images still count toward the document limit.
 Discard the package if you need a rollback.
 
 ### XPath queries
 
-Running a custom handler in a built-in table cell resets the docx4j XPath binder.
+Running a custom handler in a fragment or built-in table cell resets the docx4j XPath binder.
 Registering instances of the library's built-in handler classes preserves the binder.
 Subclasses of those handlers count as custom handlers.
-A converter subclass can also reset it when a cell handler runs XPath for the first time.
+A converter subclass resets it when rendering a table in a fragment and can also
+reset it when a cell handler runs XPath for the first time during `convert`.
 Even with `refreshXmlFirst=false`, the next query can invalidate references obtained
 before conversion. Edits through stale references can be lost.
 
-Running XPath in every callback can rebuild the growing cell on each call. Total
+Running XPath in every callback can rebuild the growing fragment or cell on each call. Total
 query time can grow quadratically with the number of blocks. For frequent reads,
 iterate over the current content list or query once after conversion.
 

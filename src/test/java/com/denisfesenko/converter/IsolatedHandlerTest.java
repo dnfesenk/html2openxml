@@ -10,6 +10,7 @@ import org.docx4j.TextUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.dml.wordprocessingDrawing.Inline;
 import org.docx4j.jaxb.McSourceBindings;
+import org.docx4j.model.structure.PageDimensions;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
@@ -58,6 +59,71 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void emptyFragmentSkipsHandlersForTheBodyCreatedByTheParser() throws Exception {
+        var target = converter.convert("original");
+        var custom = new HtmlToOpenXMLConverter(Map.of("body", handler(pkg ->
+                pkg.getMainDocumentPart().addParagraphOfText("body"))));
+        assertTrue(custom.convertFragment("", target).isEmpty());
+        var comment = custom.convertFragment("<!-- comment -->", target);
+        assertEquals(1, comment.size());
+        assertEquals("body", TextUtils.getText(comment.get(0)));
+        assertEquals("original", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void fragmentOnlyCallsTheConvertOverrideForTableCells() throws Exception {
+        var target = converter.convert("original");
+        var custom = new HtmlToOpenXMLConverter() {
+            @Override
+            public WordprocessingMLPackage convert(String html, WordprocessingMLPackage pkg) {
+                return super.convert(html.replace("value", "changed"), pkg);
+            }
+        };
+        var blocks = custom.convertFragment("value<table><tr><td>value</td></tr></table>", target);
+        assertEquals("value", TextUtils.getText(blocks.get(0)));
+        assertEquals("changed", TextUtils.getText(blocks.get(1)));
+        assertEquals("original", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void fragmentListIsIndependentOfTheBodySeenByHandlers() throws Exception {
+        var target = converter.convert("original");
+        var temporary = new AtomicReference<List<Object>>();
+        var custom = withMarker(pkg -> {
+            var main = pkg.getMainDocumentPart();
+            temporary.set(main.getContent());
+            main.addParagraphOfText("handler");
+        });
+        var blocks = custom.convertFragment("start<marker></marker>", target);
+        temporary.get().clear();
+        assertEquals(2, blocks.size());
+        assertEquals("start", TextUtils.getText(blocks.get(0)));
+        assertEquals("handler", TextUtils.getText(blocks.get(1)));
+        assertEquals("original", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void failedFragmentLeavesTheBodyIntactAndAllowsAnotherConversion() throws Exception {
+        var strict = new HtmlToOpenXMLConverter(true);
+        var target = strict.convert("<p>before</p><p><i>after</i></p>");
+        var main = target.getMainDocumentPart();
+        var body = main.getJaxbElement().getBody();
+        var xml = XmlUtils.marshaltoString(body);
+        var last = RunUtils.getCurrentParagraph(target);
+        String invalid = "partial<a href='https://example.org/unused'>link</a>"
+                + "<table><tr><td><table><tr><td><p align='middle'>bad</p></td></tr></table></td></tr></table>";
+        assertThrows(IllegalArgumentException.class, () -> strict.convertFragment(invalid, target));
+        assertSame(body, main.getJaxbElement().getBody());
+        assertSame(last, RunUtils.getCurrentParagraph(target));
+        assertEquals(xml, XmlUtils.marshaltoString(body));
+        var blocks = strict.convertFragment("recovered", target);
+        assertEquals("recovered", TextUtils.getText(blocks.get(0)));
+        assertEquals(xml, XmlUtils.marshaltoString(body));
+        strict.convert("-continued", target);
+        assertEquals("after-continued", TextUtils.getText(last));
+    }
+
+    @Test
     void failedNestedTableRestoresTheEnclosingCellAndDocument() throws Exception {
         var target = converter.convert("prefix");
         var main = target.getMainDocumentPart();
@@ -103,6 +169,11 @@ class IsolatedHandlerTest {
         var read = handler(clear.andThen(pkg -> RunUtils.getCurrentParagraph(pkg)));
         var node = Jsoup.parse("<table><tr><td>in</td></tr></table>").selectFirst("table");
         var table = handler(clear.andThen(pkg -> new TableHandler().addConverter(converter).handleTag(node, pkg)));
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
+        var img = Jsoup.parse("<img src='data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "'>").selectFirst("img");
+        var image = handler(clear.andThen(pkg -> new ImageHandler().handleTag(img, pkg)));
         // A registered marker makes traversal inspect the current blocks before RunUtils reads them.
         var append = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {}))) {
             @Override
@@ -113,6 +184,7 @@ class IsolatedHandlerTest {
         };
         for (var custom : List.of(reentrant, new HtmlToOpenXMLConverter(Map.of("marker", read)),
                 new HtmlToOpenXMLConverter(Map.of("marker", read)) { }, append,
+                new HtmlToOpenXMLConverter(Map.of("marker", image)),
                 new HtmlToOpenXMLConverter(Map.of("marker", table)),
                 new HtmlToOpenXMLConverter(Map.of("marker", table)) { })) {
             assertThrows(IllegalStateException.class, () -> custom.convert(
@@ -261,14 +333,243 @@ class IsolatedHandlerTest {
         return ((Inline) drawing.getAnchorOrInline().get(0)).getExtent().getCx();
     }
 
+    private static void addSectionBreak(WordprocessingMLPackage target) {
+        var main = target.getMainDocumentPart();
+        var section = XmlUtils.deepCopy(main.getJaxbElement().getBody().getSectPr());
+        width(section, 3000);
+        var properties = RunUtils.getObjectFactory().createPPr();
+        properties.setSectPr(section);
+        main.addParagraphOfText("break").setPPr(properties);
+    }
+
+    @Test
+    void editsToTheSectionCopyDoNotChangeTablesInTheSameCallback() throws Exception {
+        String table = "<table><tr><td>cell</td></tr></table>";
+        var marker = handler(pkg -> {
+            width(pkg.getMainDocumentPart().getJaxbElement().getBody().getSectPr(), 3000);
+            converter.convert(table, pkg);
+        });
+        var handlers = Map.of("marker", marker);
+        for (boolean subclass : List.of(false, true)) {
+            var custom = subclass ? new HtmlToOpenXMLConverter(handlers) { } : new HtmlToOpenXMLConverter(handlers);
+            var single = converter.convert("original");
+            width(single.getMainDocumentPart().getJaxbElement().getBody().getSectPr(), 4000);
+            for (var target : List.of(single, twoSections())) {
+                var body = target.getMainDocumentPart().getJaxbElement().getBody();
+                var xml = XmlUtils.marshaltoString(body);
+                var blocks = custom.convertFragment("<marker></marker>", target);
+                var fragment = assertInstanceOf(Tbl.class, blocks.get(0));
+                assertEquals(BigInteger.valueOf(4000), fragment.getTblGrid().getGridCol().get(0).getW());
+                assertEquals(xml, XmlUtils.marshaltoString(body));
+
+                custom.convert("<table><tr><td><marker></marker></td></tr></table>", target);
+                var outer = assertInstanceOf(Tbl.class, body.getContent().get(1));
+                var cell = (Tc) ((Tr) outer.getContent().get(0)).getContent().get(0);
+                var inner = assertInstanceOf(Tbl.class, cell.getContent().get(0));
+                // Only an ordinary subclass append to a single section exposes the live settings.
+                int expected = subclass && target == single ? 3000 : 4000;
+                assertEquals(BigInteger.valueOf(expected), inner.getTblGrid().getGridCol().get(0).getW());
+            }
+        }
+    }
+
+    @Test
+    void clearingTheCopiedPageWidthDoesNotResizeAnImageInTheSameCallback() throws Exception {
+        var target = twoSections();
+        var image = oversizedImage();
+        var custom = withMarker(pkg -> {
+            pkg.getMainDocumentPart().getJaxbElement().getBody().getSectPr().getPgSz().setW(null);
+            converter.convert(image, pkg);
+        });
+        var blocks = custom.convertFragment("<marker></marker>", target);
+        assertEquals(4000 * 635L, imageWidth(blocks.get(0)));
+    }
+
+    @Test
+    void sectionBreakInsideAFragmentDoesNotChangeLaterTables() throws Exception {
+        var marker = handler(IsolatedHandlerTest::addSectionBreak);
+        var subclass = new HtmlToOpenXMLConverter(Map.of("marker", marker)) { };
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", marker, "table", new TableHandler() { }));
+        String table = "<table><tr><td>cell</td></tr></table>";
+        for (var renderer : List.of(subclass, custom)) {
+            var target = converter.convert("original");
+            var body = target.getMainDocumentPart().getJaxbElement().getBody();
+            width(body.getSectPr(), 9000);
+            var xml = XmlUtils.marshaltoString(body);
+            var blocks = renderer.convertFragment(table + "<marker></marker>" + table, target);
+            assertEquals(3, blocks.size());
+            var section = assertInstanceOf(P.class, blocks.get(1)).getPPr().getSectPr();
+            assertEquals(BigInteger.valueOf(3000), section.getPgSz().getW());
+            for (var block : List.of(blocks.get(0), blocks.get(2))) {
+                var grid = assertInstanceOf(Tbl.class, block).getTblGrid();
+                assertEquals(BigInteger.valueOf(9000), grid.getGridCol().get(0).getW());
+            }
+            assertEquals(xml, XmlUtils.marshaltoString(body));
+        }
+    }
+
+    @Test
+    void fragmentImageIgnoresSectionBreaksAfterXPathAndModelRefresh() throws Exception {
+        var target = converter.convert("original");
+        var section = target.getMainDocumentPart().getJaxbElement().getBody().getSectPr();
+        width(section, 9000);
+        var image = Jsoup.parse(oversizedImage()).selectFirst("img");
+        var failure = new IllegalStateException("nested handler failed");
+        var nested = withMarker(pkg -> { throw failure; });
+        var custom = withMarker(pkg -> {
+            addSectionBreak(pkg);
+            queryParagraphs(pkg);
+            pkg.getDocumentModel().refresh();
+            assertSame(failure, assertThrows(IllegalStateException.class,
+                    () -> nested.convertFragment("<marker></marker>", pkg)));
+            pkg.getMainDocumentPart().getContent().add(RunUtils.getObjectFactory().createP());
+            new ImageHandler().handleTag(image, pkg);
+        });
+        var blocks = custom.convertFragment("<marker></marker>", target);
+        assertEquals(9000 * 635L, imageWidth(blocks.get(1)));
+        assertSame(section, target.getDocumentModel().getSections().get(0).getSectPr());
+    }
+
+    @Test
+    void subclassCellIgnoresItsOwnSectionBreakAfterFailedCallerRefresh() throws Exception {
+        var target = twoSections();
+        var model = target.getDocumentModel();
+        var body = target.getMainDocumentPart().getJaxbElement().getBody();
+        body.getSectPr().getPgSz().setW(null);
+        assertThrows(NullPointerException.class, model::refresh);
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(IsolatedHandlerTest::addSectionBreak))) { };
+        String nested = "<table><tr><td>inner</td></tr></table>";
+        custom.convert("<table><tr><td><marker></marker>" + nested + "</td></tr></table>", target);
+        var outer = (Tbl) body.getContent().get(1);
+        var cell = (Tc) ((Tr) outer.getContent().get(0)).getContent().get(0);
+        var inner = assertInstanceOf(Tbl.class, cell.getContent().get(1));
+        assertEquals(BigInteger.valueOf(4000), inner.getTblGrid().getGridCol().get(0).getW());
+    }
+
+    @Test
+    void appendUsesNewlySuppliedFirstSectionWidthWithoutRefreshingTheModel() throws Exception {
+        var target = twoSections();
+        var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+        first.getPgSz().setW(null);
+        var image = oversizedImage();
+        converter.convertFragment(image, target);
+        assertNull(first.getPgSz().getW());
+
+        first.getPgSz().setW(BigInteger.valueOf(6000));
+        converter.convert("<p>" + image + "</p>", target);
+        assertEquals(6000 * 635L, imageWidth(RunUtils.getCurrentParagraph(target)));
+    }
+
+    @Test
+    void missingLastWidthKeepsTheFirstSectionAcrossSubclassCellsAndAppends() throws Exception {
+        var target = twoSections();
+        var main = target.getMainDocumentPart();
+        var body = main.getJaxbElement().getBody();
+        var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+        var last = body.getSectPr();
+        last.getPgSz().setW(null);
+        var xml = XmlUtils.marshaltoString(body);
+        var custom = new HtmlToOpenXMLConverter() { };
+        String table = "<table><tr><td>cell</td></tr></table>";
+
+        var blocks = custom.convertFragment(table + table, target);
+        assertEquals(2, blocks.size());
+        assertSame(body, main.getJaxbElement().getBody());
+        assertEquals(xml, XmlUtils.marshaltoString(body));
+        converter.convert(table, target);
+        for (var block : List.of(blocks.get(0), blocks.get(1), main.getContent().get(1))) {
+            var grid = assertInstanceOf(Tbl.class, block).getTblGrid();
+            assertEquals(BigInteger.valueOf(4000), grid.getGridCol().get(0).getW());
+        }
+        var sections = target.getDocumentModel().getSections();
+        assertEquals(2, sections.size());
+        assertSame(first, sections.get(0).getSectPr());
+        assertSame(last, sections.get(1).getSectPr());
+        assertNull(last.getPgSz().getW());
+    }
+
+    @Test
+    void failedCallerRefreshKeepsTheFirstSectionForLaterTables() throws Exception {
+        String table = "<table><tr><td>cell</td></tr></table>";
+        for (var renderer : List.of(converter, new HtmlToOpenXMLConverter() { })) {
+            var target = twoSections();
+            var body = target.getMainDocumentPart().getJaxbElement().getBody();
+            renderer.convertFragment(table, target);
+            var last = body.getSectPr();
+            last.getPgSz().setW(null);
+            assertThrows(NullPointerException.class, target.getDocumentModel()::refresh);
+
+            var xml = XmlUtils.marshaltoString(body);
+            var block = assertInstanceOf(Tbl.class, renderer.convertFragment(table, target).get(0));
+            assertEquals(BigInteger.valueOf(4000), block.getTblGrid().getGridCol().get(0).getW());
+            assertEquals(xml, XmlUtils.marshaltoString(body));
+
+            width(last, 8000);
+            renderer.convert(table, target);
+            var appended = assertInstanceOf(Tbl.class, body.getContent().get(1));
+            assertEquals(BigInteger.valueOf(4000), appended.getTblGrid().getGridCol().get(0).getW());
+        }
+    }
+
+    @Test
+    void failedCallerRefreshUsesDefaultPaperForAnIncompleteFirstSection() throws Exception {
+        var image = oversizedImage();
+        for (var renderer : List.of(converter, new HtmlToOpenXMLConverter() { })) {
+            var target = twoSections();
+            var model = target.getDocumentModel();
+            var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+            first.getPgSz().setW(null);
+            assertThrows(NullPointerException.class, model::refresh);
+
+            int expected = new PageDimensions(null, first.getPgMar()).getWritableWidthTwips();
+            var blocks = renderer.convertFragment(image, target);
+            assertEquals(expected * 635L, imageWidth(blocks.get(0)));
+            assertNull(first.getPgSz().getW());
+
+            width(first, 6000);
+            renderer.convert("<p>" + image + "</p>", target);
+            assertEquals(6000 * 635L, imageWidth(RunUtils.getCurrentParagraph(target)));
+        }
+    }
+
+    @Test
+    void failedHandlerRefreshRestoresBothSectionsWhenTheLastWidthIsMissing() throws Exception {
+        var target = twoSections();
+        var body = target.getMainDocumentPart().getJaxbElement().getBody();
+        var last = body.getSectPr();
+        last.getPgSz().setW(null);
+        var failure = new IllegalStateException("handler failed");
+        var custom = withMarker(pkg -> {
+            pkg.getDocumentModel().refresh();
+            assertEquals(1, pkg.getDocumentModel().getSections().size());
+            throw failure;
+        });
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> custom.convertFragment("<marker></marker>", target)));
+        var sections = target.getDocumentModel().getSections();
+        assertEquals(2, sections.size());
+        assertSame(last, sections.get(1).getSectPr());
+        assertNull(last.getPgSz().getW());
+        var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+        assertSame(first, sections.get(0).getSectPr());
+        width(first, 6000);
+        var blocks = converter.convertFragment(oversizedImage(), target);
+        assertEquals(6000 * 635L, imageWidth(blocks.get(0)));
+    }
+
+    private static String oversizedImage() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
+        return "<img width='5000' src='data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "'>";
+    }
+
     @Test
     void configuredImageUsesFirstSectionAndLeavesLiveDimensionsForLaterAppends() throws Exception {
         var target = twoSections();
         var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
-        var bytes = new ByteArrayOutputStream();
-        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
-        var image = "<img width='5000' src='data:image/png;base64,"
-                + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "'>";
+        var image = oversizedImage();
         var custom = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler()));
         var blocks = custom.renderBlocks(image, target);
         assertEquals(4000 * 635L, imageWidth(blocks.get(0)));
@@ -422,9 +723,12 @@ class IsolatedHandlerTest {
     @Test
     void subclassRunUtilsWritesStayInTheCellInsideIsolatedOutput() throws Exception {
         var target = converter.convert("prefix");
+        var original = target.getMainDocumentPart().getContent();
+        var prefix = original.get(0);
         var custom = new HtmlToOpenXMLConverter() {
             @Override
             public WordprocessingMLPackage convert(String html, WordprocessingMLPackage pkg) {
+                assertEquals(List.of(prefix), original);
                 var cell = RunUtils.getCurrentParagraph(pkg);
                 assertSame(cell, pkg.getMainDocumentPart().getContent().get(0));
                 super.convert(html, pkg);
@@ -432,7 +736,7 @@ class IsolatedHandlerTest {
                 return pkg;
             }
         };
-        var blocks = custom.renderBlocks("<p>before</p><table><tr><td>cell</td></tr></table>after", target);
+        var blocks = custom.convertFragment("<p>before</p><table><tr><td>cell</td></tr></table>after", target);
         assertEquals(3, blocks.size());
         assertEquals("before", TextUtils.getText(blocks.get(0)));
         assertEquals("cell", TextUtils.getText(assertInstanceOf(Tbl.class, blocks.get(1))));
@@ -889,6 +1193,61 @@ class IsolatedHandlerTest {
         withMarker(pkg -> pkg.getMainDocumentPart().getJaxbElement().getBackground().setThemeShade("20"))
                 .convert(MARKER_TABLE, target);
         assertEquals("20", root.getBackground().getThemeShade());
+    }
+
+    @Test
+    void fragmentHandlersCannotCommitRootMetadataEvenInNestedCells() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        background.setColor("112233");
+        root.setBackground(background);
+        root.setIgnorable("abc");
+        McSourceBindings.set(root, Map.of("abc", "urn:original"));
+        var handlers = Map.of("marker", handler(pkg -> {
+            var temporary = pkg.getMainDocumentPart().getJaxbElement();
+            assertNotSame(root, temporary);
+            assertEquals("abc", temporary.getIgnorable());
+            assertEquals(Map.of("abc", "urn:original"), McSourceBindings.of(temporary));
+            temporary.getBackground().setColor("445566");
+            temporary.setIgnorable("xyz");
+            McSourceBindings.set(temporary, Map.of("xyz", "urn:temporary"));
+            pkg.getMainDocumentPart().addParagraphOfText("marker");
+        }));
+        String nested = "<table><tr><td>" + MARKER_TABLE + "</td></tr></table>";
+        for (var custom : List.of(new HtmlToOpenXMLConverter(handlers), new HtmlToOpenXMLConverter(handlers) { })) {
+            for (String html : List.of(MARKER_TABLE, "<marker></marker>", nested)) {
+                var blocks = custom.convertFragment(html, target);
+                assertTrue(TextUtils.getText(blocks.get(0)).contains("marker"));
+                assertSame(root, target.getMainDocumentPart().getJaxbElement());
+                assertSame(background, root.getBackground());
+                assertEquals("112233", background.getColor());
+                assertEquals("abc", root.getIgnorable());
+                assertEquals("urn:original", McSourceBindings.of(root).get("abc"));
+            }
+        }
+        var custom = new HtmlToOpenXMLConverter(handlers, true);
+        assertThrows(IllegalArgumentException.class, () ->
+                custom.convertFragment(MARKER_TABLE + "<p align='bad'>error</p>", target));
+        assertSame(background, root.getBackground());
+        assertEquals("abc", root.getIgnorable());
+        custom.convert(MARKER_TABLE, target);
+        assertEquals("445566", root.getBackground().getColor());
+        assertEquals("xyz", root.getIgnorable());
+    }
+
+    @Test
+    void returningFromANestedFragmentPreservesTheOuterMetadataPolicy() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        root.setIgnorable("w14");
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "nested", handler(pkg -> converter.convertFragment("inner", pkg)),
+                "marker", handler(pkg -> pkg.getMainDocumentPart().getJaxbElement().setIgnorable("w15"))));
+        custom.convertFragment("<nested></nested>" + MARKER_TABLE, target);
+        assertEquals("w14", root.getIgnorable());
+        custom.convert(MARKER_TABLE, target);
+        assertEquals("w15", root.getIgnorable());
     }
 
     @Test
