@@ -369,17 +369,19 @@ Direct writes, `RunUtils` calls and nested conversions on that package contribut
 cell. Writing through a body or content list cached before conversion can put blocks in
 the document before the table instead. A content list obtained inside a built-in cell
 is detached after conversion. Adding blocks to it later has no effect on the document.
+Allocate identifiers such as bookmark IDs across the entire document. Scanning only
+the visible cell can produce duplicates.
 
-The temporary document includes the background and `mc:Ignorable` value. The converter
-applies changes to these properties when the handler returns successfully, including
-removals. If you replace the document root, carry over both properties to keep them.
-Fetch the background again after conversion if it contains picture elements. A handler
-can replace those elements with copies even when it leaves the picture unchanged.
+The temporary document includes the background, `mc:Ignorable` and its namespace bindings.
+The converter applies edits and removals when the handler returns successfully.
+If you replace the document root, carry over these properties to keep them.
 
 For layout, handlers see a copy of the **first section's** settings, even when the
-document has several sections.
-Edits to this copy are discarded. Make section changes outside cell handlers and avoid
-editing live sections through the shared document model.
+document has several sections. Edits to this copy are discarded. Make section changes
+outside cell handlers. After adding, editing or removing sections, or after an XPath
+query rebuilds the document tree, call `document.getDocumentModel().refresh()` before
+the next conversion. Otherwise docx4j can use stale settings for cell handlers,
+table widths and image sizing.
 
 Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
 `convert` unchanged. This lets overrides write directly to the main part. Edits to the
@@ -398,13 +400,16 @@ Calling docx4j's `getContent()` directly on a cleared part can
 reload the saved document into the cell before the converter can detect the change.
 
 If a cell fails, the converter restores the enclosing body and omits the unfinished table.
-Content converted before the table in the same call remains. Styles, numbering, images
-and relationships already added to the package can remain, and those images still count
-toward the document limit. Discard the package if you need a rollback.
+Content converted before the table in the same call remains. Earlier handlers' changes
+to the background and `mc:Ignorable` can also remain, along with styles, numbering,
+images and relationships. Those images still count toward the document limit.
+Discard the package if you need a rollback.
 
 ### XPath queries
 
 Running a custom handler in a built-in table cell resets the docx4j XPath binder.
+Registering instances of the library's built-in handler classes preserves the binder.
+Subclasses of those handlers count as custom handlers.
 A converter subclass can also reset it when a cell handler runs XPath for the first time.
 Even with `refreshXmlFirst=false`, the next query can invalidate references obtained
 before conversion. Edits through stale references can be lost.

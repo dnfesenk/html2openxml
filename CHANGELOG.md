@@ -19,15 +19,15 @@
 
 - Built-in cell handlers see a copy of the first section's settings. Edits to the
   copy are discarded. Successful handlers can still change the document background
-  and `mc:Ignorable`. A replacement root must include both properties to keep them.
-  A background with picture elements can be replaced by a copy.
+  and `mc:Ignorable`. A replacement root must include both properties and the
+  namespace bindings to keep them.
   Subclasses also get a temporary first section when the original
   is in the document prefix. Settings changed on a tree rebuilt by XPath in a
   subclass cell are lost when the original tree is restored.
 - Fetch the current body inside each handler. A list cached before conversion can
   write before the table. A list cached inside a built-in cell is detached afterwards.
-- Custom handlers in built-in cells reset the XPath binder. Configuring image
-  limits with the library's `ImageHandler` preserves it. A subclass can also reset it when
+- Custom handlers in built-in cells reset the XPath binder. Configuring the library's
+  built-in handlers preserves it. A converter subclass can also reset it when
   a cell handler first runs XPath. Querying again can invalidate earlier JAXB
   references even with `refreshXmlFirst=false`.
 - Adding or replacing the main part in a cell now raises `IllegalStateException`.

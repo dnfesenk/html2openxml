@@ -92,12 +92,15 @@ public class HtmlToOpenXMLConverter {
             if (customTagHandlerMap.keySet().stream().anyMatch(TableHandler.INHERITED_STYLE_TAG::equalsIgnoreCase)) {
                 throw new IllegalArgumentException("Tag " + TableHandler.INHERITED_STYLE_TAG + " is reserved for inherited cell styles");
             }
-            tagHandlerMap.putAll(customTagHandlerMap);
-            // Configuring image limits leaves the built-in output routing intact.
-            // Subclasses can write directly to the package and still need the handler body.
+            // Configured built-ins already use the scoped output. Check exact classes
+            // before overriding the defaults since subclasses can write directly to the package.
             customTagHandlerMap.forEach((tag, handler) -> {
-                if (handler != null && handler.getClass() != ImageHandler.class) customTags.add(tag);
+                if (handler != null && tagHandlerMap.values().stream()
+                        .noneMatch(builtIn -> builtIn.getClass() == handler.getClass())) {
+                    customTags.add(tag);
+                }
             });
+            tagHandlerMap.putAll(customTagHandlerMap);
         }
     }
 
@@ -119,7 +122,10 @@ public class HtmlToOpenXMLConverter {
      * <p>Custom handlers inside table cells can reset the docx4j XPath binder.
      * The next XPath query can rebuild the JAXB tree even with {@code refreshXmlFirst=false}.
      * Retrieve the current objects again after querying. If conversion fails,
-     * content added before the failing table and package resources can remain.
+     * earlier content, package resources and changes to the background or
+     * {@code mc:Ignorable} from successful handlers can remain.
+     * Refresh the document model after changing sections or rebuilding the
+     * document tree with XPath before the next conversion.
      *
      * @param html           The input HTML content as a string.
      * @param wordMLPackage  The WordprocessingMLPackage instance to populate with the converted content.
