@@ -11,6 +11,7 @@ permissions:
   contents: read
 
 env:
+  # Keep the minimum in CONTRIBUTING.md (Local checks) in sync.
   PYTHON_VERSION: '3.12'
 
 concurrency:
@@ -57,11 +58,6 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
       - name: Set up build JDK
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -89,6 +85,12 @@ jobs:
           tag_date=$(TZ=UTC git for-each-ref --format='%(taggerdate:format-local:%Y-%m-%d)' "$GITHUB_REF")
           : "${tag_date:?Release tags must be annotated}"
           echo "RELEASE_TAG_DATE=$tag_date" >> "$GITHUB_ENV"
+
+      - name: Set up Python for README checks and failure reports
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Compile README examples with --release 11 and run on Java ${{ matrix.runtime }}
         env:

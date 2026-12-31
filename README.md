@@ -29,15 +29,20 @@ to create Word documents.
 The library runs on **Java 11 or later** and is available from
 [Maven Central](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml).
 
-CI compiles the [Usage](#usage) and [fragment](#inserting-html-fragments) examples
-with `javac --release 11` against the JAR built from source and runs them with `java`
-on Java 11, 17, and 25. CI does not run the Maven or Gradle launch commands in Usage.
+[CI](CONTRIBUTING.md#continuous-integration) compiles the Usage and fragment examples
+with `javac --release 11` and runs them with `java` on Java 11, 17, and 25 without
+using the [Maven or Gradle launch commands](#usage).
 
 The snippets assume a Java project. For Java 11, set
 `<maven.compiler.release>11</maven.compiler.release>` in Maven's `<properties>`
-with Maven Compiler Plugin 3.6 or later. In Gradle, apply the Java plugin and use
-`java { toolchain { languageVersion.set(JavaLanguageVersion.of(11)) } }`.
-For this toolchain, install JDK 11 locally or configure a Gradle toolchain resolver to download it.
+with Maven Compiler Plugin 3.6 or later.
+
+In Gradle, apply the Java plugin. To compile and run with JDK 11, use
+`java { toolchain { languageVersion.set(JavaLanguageVersion.of(11)) } }` and install
+JDK 11 locally or [configure a toolchain resolver](https://docs.gradle.org/current/userguide/toolchains.html#sub:download_repositories)
+to download it. To target Java 11 while running on a newer JDK, set
+[`options.release = 11`](https://docs.gradle.org/current/userguide/toolchains.html#sec:release-flag-toolchain)
+on the `JavaCompile` tasks instead.
 
 <!-- CI checks the xml, groovy, and kotlin dependency blocks under ## Installation. -->
 
