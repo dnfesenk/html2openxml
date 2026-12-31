@@ -195,8 +195,14 @@ class InstallationTest(unittest.TestCase):
                      "+\n---", "*\n---", "1.\n---", "2)\n---", "</p>\n---",
                      '<?xml version="1.0"?>\n---', "<!DOCTYPE html>\n---"):
             with self.subTest(text=text):
-                readme = f"## Usage\n{text}\n  ```java\nexample\n  ```"
+                readme = f"## Usage\n{text}\n\n```java\nexample\n```"
                 self.assertEqual([("java", "example\n")], fenced_blocks(readme, "Usage"))
+
+    def test_level_one_headings_end_but_do_not_start_sections(self):
+        readme = ("# Usage\n```java\ntitle\n```\n"
+                  "## Usage\n```java\nok\n```\n"
+                  "# Next\n```java\nother\n```")
+        self.assertEqual([("java", "ok\n")], fenced_blocks(readme, "Usage"))
 
     def test_setext_headings_before_and_inside_sections(self):
         for text, line in (("Usage\n---", 1), ("Installation\n===", 1), ("## Usage\nExample\n  ---", 2)):
@@ -206,12 +212,46 @@ class InstallationTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "setext.*Use # for a title"):
             fenced_blocks("Title\n===", "Usage")
 
+    def test_setext_underline_with_trailing_whitespace(self):
+        for underline in ("--- ", "===\t"):
+            with self.subTest(underline=underline), self.assertRaisesRegex(RuntimeError, "line 2: .*setext"):
+                fenced_blocks(f"## Usage\nNext\n{underline}\n", "Usage")
+
     def test_raw_html_blocks(self):
         for tag in ("<pre>", '   <PRE class="code">', "<script>", "<details>",
                     '<div align="center">', '<div\n  align="center">', '<div\talign="center">',
                     "<table>", "<style>", "<textarea>"):
             with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, r"README\.md line 1: .*raw HTML"):
                 fenced_blocks(f"{tag}\n## Usage\n", "Usage")
+
+    def test_raw_html_lookalikes(self):
+        for text in ("Supports `<table>` and <div> text", "    <div>", "    <br>", "<https://example.org>",
+                     "Paragraph\n<br>", "<!--\n<br>\n-->"):
+            with self.subTest(text=text):
+                self.assertEqual([], fenced_blocks(f"## Usage\n\n{text}\n## Next", "Usage"))
+
+    def test_blank_line_after_html_before_heading(self):
+        logo = '<p align="center">\n  <img src="logo.png">\n</p>'
+        for html in (logo, "<br>", "<h3>Title</h3>", "</div>", "<div/>", '<img src="logo.png">',
+                     "Paragraph\n<p>Notes</p>"):
+            line = html.count("\n") + 2
+            with self.subTest(html=html):
+                with self.assertRaisesRegex(RuntimeError, rf"README\.md line {line}: .*blank line after.*HTML"):
+                    fenced_blocks(f"{html}\n## Usage", "Usage")
+                self.assertEqual([], fenced_blocks(f"{html}\n \t\n## Usage", "Usage"))
+
+    def test_blank_line_after_html_before_fence(self):
+        for fence in ("```", "~~~"):
+            with self.subTest(fence=fence):
+                example = f"{fence}java\nok\n{fence}"
+                with self.assertRaisesRegex(RuntimeError, "line 4: .*blank line after.*HTML"):
+                    fenced_blocks(f"## Usage\n<br>\n---\n{example}", "Usage")
+                readme = f"## Usage\n<br>\n---\n\n{example}"
+                self.assertEqual([("java", "ok\n")], fenced_blocks(readme, "Usage"))
+
+    def test_blank_line_after_html_before_release(self):
+        with self.assertRaisesRegex(RuntimeError, r"CHANGELOG\.md line 2: .*blank line after.*HTML"):
+            release_version("<p>Notes</p>\n" + CHANGELOG, "2.10.0")
 
     def test_tab_indented_closing_fence(self):
         for closing in ("\t```", "  \t```` "):
@@ -228,6 +268,17 @@ class InstallationTest(unittest.TestCase):
         for start in ("```java", "<!-- note -->\n  ```java"):
             with self.subTest(start=start):
                 readme = f"## Usage\n- Example\n  continued\n\n{start}\nok\n```"
+                self.assertEqual([("java", "ok\n")], fenced_blocks(readme, "Usage"))
+
+    def test_list_boundaries(self):
+        for block in ("Steps:\n- Example\n  ```java", "Steps:\n1. Example\n   ```java",
+                      "1. First\n2. Second\n   ```java\nok\n   ```", "- Example\n\t```java",
+                      "- a\n  <!-- x\ny\n  -->\n  ```java\n  ok\n  ```"):
+            with self.subTest(block=block), self.assertRaisesRegex(RuntimeError, "outside lists"):
+                fenced_blocks(f"## Usage\n{block}\n", "Usage")
+        for before in ("- a\n  - b\n    - c\n", "- Item\n  ---", "- ## Next\n", "> ## Next\n"):
+            with self.subTest(before=before):
+                readme = f"## Usage\n{before}\n```java\nok\n```"
                 self.assertEqual([("java", "ok\n")], fenced_blocks(readme, "Usage"))
 
     def test_nested_list_items(self):
@@ -254,7 +305,7 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual([("java", "first\n")], fenced_blocks(readme + later, "Usage"))
 
     def test_quoted_fences(self):
-        for quoted in ("> ```java", "  > > ~~~text"):
+        for quoted in ("> ```java", "  > > ~~~text", "- > ```java", "- Example\n\n  > ```java"):
             with self.subTest(quoted=quoted), self.assertRaisesRegex(RuntimeError, "outside block quotes"):
                 self.check(README.replace("## Usage", quoted + "\n## Usage"))
         for text in ("> ```inline```", ">     ```literal"):
@@ -272,6 +323,10 @@ class InstallationTest(unittest.TestCase):
         literal = "<pre>\n<!-->\n<!--->\n    <!--\n-->## Usage\nExample\n---\n- ```java\n"
         text = "<!--\n<pre>\n\t~~~\nExample\n---\n- ```java\n-->\n## Usage\n~~~html\n" + literal + "~~~"
         self.assertEqual([("html", literal)], fenced_blocks(text, "Usage"))
+
+    def test_indented_comment_opener_inside_comment(self):
+        text = "<!--\n    <!-- example\n-->\n## Usage\n```java\nok\n```"
+        self.assertEqual([("java", "ok\n")], fenced_blocks(text, "Usage"))
 
     def test_headings_inside_fences(self):
         text = "~~~sh\n## Usage\n~~~\n## Usage  \n  ```JAVA {title=test}\n## text\n  ```"

@@ -55,10 +55,19 @@ def possible_setext_title(line):
     return not re.fullmatch(r"#{1,6}|[-+*]|[0-9]{1,9}[.)]", title)
 
 
+def starts_html_block(line, paragraph_start):
+    """Common block tags can interrupt prose. Other tags must stand alone at a paragraph boundary."""
+    if re.match(r"^ {0,3}</?(?:p|center|div|h[1-6]|ul|ol|dl|summary|section)(?=[ \t/>]|$)", line, re.I):
+        return True
+    tag = r" {0,3}</?[A-Za-z][A-Za-z0-9-]*(?:[ \t][^<>]*)?/?>[ \t]*"
+    return paragraph_start and re.fullmatch(tag, line) is not None
+
+
 def markdown_blocks(text, *, other_headings=False):
     """Yield visible headings and fenced examples, preserving comments inside code."""
     fence = None
     comment = False
+    html_block = False
     list_indents = [0]
     document = "CHANGELOG.md" if other_headings else "README.md"
     # Only check for single-line setext headings at the start of a paragraph.
@@ -112,6 +121,12 @@ def markdown_blocks(text, *, other_headings=False):
             raise RuntimeError(f"{location}: raw HTML blocks are unsupported. "
                                "Use Markdown for layout or fenced code for HTML examples")
 
+        # These HTML blocks end at a blank line, even if the tag has already closed.
+        if not line.strip(" \t"):
+            html_block = False
+        elif not list_indent and starts_html_block(line, paragraph_start):
+            html_block = True
+
         # A horizontal rule can resemble a list marker or the title above an underline.
         if re.fullmatch(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*", line):
             paragraph_start = True
@@ -127,7 +142,12 @@ def markdown_blocks(text, *, other_headings=False):
         if quote:
             content = content[quote.end():]
         opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", content)
-        if opening and not (opening[1][0] == "`" and "`" in opening[2]):
+        if opening and opening[1][0] == "`" and "`" in opening[2]:
+            opening = None
+        heading = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)", line.rstrip(" \t"))
+        if html_block and (heading or opening):
+            raise RuntimeError(f"{location}: leave a blank line after the HTML block")
+        if opening:
             if quote:
                 raise RuntimeError(f"{location}: put fenced code blocks outside block quotes")
             if list_indent:
@@ -138,7 +158,6 @@ def markdown_blocks(text, *, other_headings=False):
             language = words[0] if words else ""
             lines = []
             continue
-        heading = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)", line.rstrip(" \t"))
         if heading:
             if other_headings or len(heading[1]) <= 2:
                 yield "heading", heading[1], re.sub(r"[ \t]+#+$", "", heading[2])
