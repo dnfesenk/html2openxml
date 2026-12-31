@@ -2,12 +2,38 @@
 
 ## Unreleased
 
+### Changed
+
+- The built-in converter renders table cells independently without copying all preceding
+  document blocks for each cell. Converter subclasses retain the per-cell copy, even
+  if they inherit `convert` unchanged.
+
 ### Fixed
 
 - Custom handlers that query the document with XPath now preserve hyperlink boundaries,
   list numbering and spaces after inline content when docx4j rebuilds the document tree.
 - List items that start with a custom tag preserve the space between text written
   by its handler and the inline text that follows it.
+
+### Compatibility notes
+
+- Built-in cell handlers see a copy of the first section's settings. Edits to the
+  copy are discarded. Successful handlers can still change the document background
+  and `mc:Ignorable`. A replacement root must include both properties and the
+  namespace bindings to keep them.
+  Subclasses also get a temporary first section when the original
+  is in the document prefix. Settings changed on a tree rebuilt by XPath in a
+  subclass cell are lost when the original tree is restored.
+- Fetch the current body inside each handler. A list cached before conversion can
+  write before the table. A list cached inside a built-in cell is detached afterwards.
+- Custom handlers in built-in cells reset the XPath binder. Configuring the library's
+  built-in handlers preserves it. A converter subclass can also reset it when
+  a cell handler first runs XPath. Querying again can invalidate earlier JAXB
+  references even with `refreshXmlFirst=false`.
+- Adding or replacing the main part in a cell now raises `IllegalStateException`.
+  Discard the package if this happens. Leaving the root cleared with
+  `setJaxbElement(null)` also raises `IllegalStateException`. If a handler throws,
+  its exception propagates.
 
 ## 2.3.0 — 2026-11-25
 

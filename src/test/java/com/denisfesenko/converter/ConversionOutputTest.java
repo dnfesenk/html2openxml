@@ -1,6 +1,7 @@
 package com.denisfesenko.converter;
 
 import com.denisfesenko.core.TagHandler;
+import com.denisfesenko.handler.TableHandler;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.TextUtils;
 import org.docx4j.XmlUtils;
@@ -15,13 +16,18 @@ import org.docx4j.wml.Pict;
 import org.docx4j.wml.R;
 import org.docx4j.wml.STBrType;
 import org.docx4j.wml.Tbl;
+import org.docx4j.wml.Tc;
+import org.docx4j.wml.Tr;
+import org.jsoup.Jsoup;
 import org.jsoup.nodes.Node;
 import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
+import java.util.AbstractList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -40,13 +46,17 @@ class ConversionOutputTest {
     }
 
     @Test
-    void runUtilsUsesTheScopedOutputAndRestoresThePreviousParagraph() throws Exception {
+    void runUtilsAndTableHandlerUseTheSameScopedOutputAndRestoreThePreviousParagraph() throws Exception {
         var target = converter.convert("prefix");
         var original = RunUtils.getCurrentParagraph(target);
         try (var output = ConversionOutput.isolated(target)) {
+            assertSame(output, target.getUserData(RunUtils.class.getName() + ".output"));
             var current = RunUtils.getCurrentParagraph(target);
             assertNotSame(original, current);
             assertSame(current, output.lastParagraph());
+            var node = Jsoup.parse("<table><tr><td>cell</td></tr></table>").selectFirst("table");
+            new TableHandler().addConverter(converter).handleTag(node, target);
+            assertEquals("cell", TextUtils.getText(assertInstanceOf(Tbl.class, output.getContent().get(1))));
         }
         assertSame(original, RunUtils.getCurrentParagraph(target));
     }
@@ -112,7 +122,11 @@ class ConversionOutputTest {
     }
 
     private static String fragment(String name) {
-        return name + "<h2>Heading</h2><ol><li><p><a href='https://example.org/" + name
+        return name + headingAndNumberedLink(name);
+    }
+
+    private static String headingAndNumberedLink(String name) {
+        return "<h2>Heading</h2><ol><li><p><a href='https://example.org/" + name
                 + "'><b>link</b> " + name + "</a></p></li></ol>";
     }
 
@@ -142,6 +156,76 @@ class ConversionOutputTest {
         assertTrue(properties.getB().isVal());
         assertEquals("character", styles.getStyleById(properties.getRStyle().getVal()).getType());
         return id;
+    }
+
+    @Test
+    void builtInTablesOnlyAppendTheFinishedTableToTheBody() throws Exception {
+        var target = new WordprocessingMLPackage();
+        var main = new MainDocumentPart() {
+            boolean rendering;
+
+            @Override
+            public List<Object> getContent() {
+                var body = super.getContent();
+                if (!rendering) return body;
+                // Allow appending, but fail on copying, clearing or converting cells in the body.
+                return new AbstractList<>() {
+                    public int size() { return body.size(); }
+                    public Object get(int index) { return fail("Read the document prefix"); }
+                    public boolean add(Object block) { return body.add(assertInstanceOf(Tbl.class, block)); }
+                };
+            }
+        };
+        target.addTargetPart(main);
+        var prefix = main.addParagraphOfText("original");
+        main.getJaxbElement().getBody().setSectPr(RunUtils.getObjectFactory().createSectPr());
+        target.getDocumentModel(); // docx4j can scan the body once to determine page dimensions.
+        String html = "<table><tr><td></td><td><p>before</p><table><tr><td>nested</td></tr></table></td></tr></table>";
+        main.rendering = true;
+        converter.convert(html, target);
+        var separate = converter.renderBlocks(html, target);
+        main.rendering = false;
+
+        assertEquals(2, main.getContent().size());
+        assertSame(prefix, main.getContent().get(0));
+        assertEquals(1, separate.size());
+        for (var block : List.of(main.getContent().get(1), separate.get(0))) {
+            var row = (Tr) ((Tbl) block).getContent().get(0);
+            var empty = (Tc) row.getContent().get(0);
+            assertEquals(1, empty.getContent().size());
+            assertTrue(assertInstanceOf(P.class, empty.getContent().get(0)).getContent().isEmpty());
+            var cell = (Tc) row.getContent().get(1);
+            assertEquals(3, cell.getContent().size());
+            assertEquals("before", TextUtils.getText(cell.getContent().get(0)));
+            assertEquals("nested", TextUtils.getText(assertInstanceOf(Tbl.class, cell.getContent().get(1))));
+            assertTrue(assertInstanceOf(P.class, cell.getContent().get(2)).getContent().isEmpty());
+        }
+    }
+
+    @Test
+    void cellResourcesResolveInTheSavedDocument() throws Exception {
+        var target = converter.convert("<ol><li>prefix</li></ol>");
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", png);
+        String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray()) + "'>";
+        converter.convert("<table><tr><td><p>cell</p>" + headingAndNumberedLink("cell")
+                + "</td><td>" + image + "</td></tr></table>", target);
+
+        var saved = new ByteArrayOutputStream();
+        target.save(saved);
+        var reopened = WordprocessingMLPackage.load(new ByteArrayInputStream(saved.toByteArray()));
+        var main = reopened.getMainDocumentPart();
+        assertEquals(2, main.getContent().size());
+        var prefix = (P) main.getContent().get(0);
+        var table = (Tbl) XmlUtils.unwrap(main.getContent().get(1));
+        var row = (Tr) XmlUtils.unwrap(table.getContent().get(0));
+        var first = (Tc) XmlUtils.unwrap(row.getContent().get(0));
+        assertNotEquals(prefix.getPPr().getNumPr().getNumId().getVal(), assertFragment(first.getContent(), "cell", main));
+        var second = (Tc) XmlUtils.unwrap(row.getContent().get(1));
+        var run = (R) ((P) second.getContent().get(0)).getContent().get(0);
+        var drawing = (Drawing) XmlUtils.unwrap(run.getContent().get(0));
+        var inline = (Inline) drawing.getAnchorOrInline().get(0);
+        assertArrayEquals(png.toByteArray(), BinaryPartAbstractImage.getImage(reopened, inline.getGraphic()));
     }
 
     @Test

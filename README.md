@@ -325,9 +325,10 @@ This example allows 5 MiB per image and 20 MiB per document.
 var converter = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler(5 * 1024 * 1024, 20L * 1024 * 1024)));
 ```
 
-Both limits must be positive. The one-argument
-constructor changes only the per-image limit and keeps the default document budget.
-Oversized inputs raise `IllegalArgumentException`.
+Both limits must be positive. The one-argument constructor changes only the per-image
+limit and keeps the default document budget. Oversized inputs raise `IllegalArgumentException`.
+Configuring `ImageHandler` this way keeps built-in cell rendering and preserves the XPath
+binder. An `ImageHandler` subclass is treated as a custom handler.
 
 ## Custom Tag Handlers
 
@@ -356,6 +357,80 @@ once with the `TextNode` containing `Hello`.
 Handlers that need inherited properties can override `handleTag(Node, List<Node>, WordprocessingMLPackage)`;
 the source elements are provided from outermost to innermost.
 
+The tag name `html2openxml-inherited-style` is reserved for internal cell-style wrappers and
+cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
+without invoking user handlers for `div` or re-running handlers from outside a table.
+
+### Handlers in table cells
+
+Fetch the main part and its current content from the supplied package on each call.
+The built-in converter gives handlers a temporary body containing only the cell's blocks.
+Direct writes, `RunUtils` calls and nested conversions on that package contribute to the
+cell. Writing through a body or content list cached before conversion can put blocks in
+the document before the table instead. A content list obtained inside a built-in cell
+is detached after conversion. Adding blocks to it later has no effect on the document.
+Allocate identifiers such as bookmark IDs across the entire document. Scanning only
+the visible cell can produce duplicates.
+
+The temporary document includes the background, `mc:Ignorable` and its namespace bindings.
+The converter applies edits and removals when the handler returns successfully.
+If you replace the document root, carry over these properties to keep them.
+
+For layout, handlers see a copy of the **first section's** settings, even when the
+document has several sections. Edits to this copy are discarded. Make section changes
+outside cell handlers. After adding, editing or removing sections, or after an XPath
+query rebuilds the document tree, call `document.getDocumentModel().refresh()` before
+the next conversion. Otherwise docx4j can use stale settings for cell handlers,
+table widths and image sizing.
+
+Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
+`convert` unchanged. This lets overrides write directly to the main part. Edits to the
+original document settings can persist. When the first section is defined in a preceding
+paragraph, overrides temporarily see a copy of that section in the body. Edits to this
+copy or to settings on a replacement tree, including one rebuilt by XPath, are discarded.
+
+Adding or replacing the main document part in a cell throws `IllegalStateException`.
+If the handler itself throws, its exception propagates. Discard the package after a main
+part replacement because restoring the original shortcut cannot undo relationship changes.
+
+Never clear the main document root with `setJaxbElement(null)`. Leaving it cleared raises
+`IllegalStateException`. The same check applies when accessing blocks through `RunUtils`,
+rendering a table directly with `TableHandler` or starting another conversion.
+Calling docx4j's `getContent()` directly on a cleared part can
+reload the saved document into the cell before the converter can detect the change.
+
+If a cell fails, the converter restores the enclosing body and omits the unfinished table.
+Content converted before the table in the same call remains. Earlier handlers' changes
+to the background and `mc:Ignorable` can also remain, along with styles, numbering,
+images and relationships. Those images still count toward the document limit.
+Discard the package if you need a rollback.
+
+### XPath queries
+
+Running a custom handler in a built-in table cell resets the docx4j XPath binder.
+Registering instances of the library's built-in handler classes preserves the binder.
+Subclasses of those handlers count as custom handlers.
+A converter subclass can also reset it when a cell handler runs XPath for the first time.
+Even with `refreshXmlFirst=false`, the next query can invalidate references obtained
+before conversion. Edits through stale references can be lost.
+
+Running XPath in every callback can rebuild the growing cell on each call. Total
+query time can grow quadratically with the number of blocks. For frequent reads,
+iterate over the current content list or query once after conversion.
+
+To edit the first paragraph after appending a table, use the paragraph returned by
+the new query. This example uses the converter registered above in a method that
+declares `throws Exception`.
+
+```java
+var document = converter.convert("<p>Summary</p>");
+converter.convert("<table><tr><td><custom-tag>cell</custom-tag></td></tr></table>", document);
+var main = document.getMainDocumentPart();
+var paragraphs = main.getJAXBNodesViaXPath("//w:p", false);
+var first = (org.docx4j.wml.P) paragraphs.get(0);
+first.getContent().addAll(main.createParagraphOfText(" (updated)").getContent());
+```
+
 A docx4j XPath query can rebuild the JAXB document tree. After a query, retrieve the current
 paragraph or run again before writing to it. You can append blocks at the end. If a handler
 uses XPath in a link or list item, avoid inserting blocks before existing ones, removing blocks
@@ -366,10 +441,6 @@ paragraph in place. Replacing it with a copy can include earlier text or hyperli
 Repeated XPath queries with `refreshXmlFirst=false` can miss later edits. Calling
 `getJAXBNodesViaXPath` twice with `refreshXmlFirst=true` can throw a `NullPointerException` in JAXB.
 To inspect the latest blocks, iterate over `wordMLPackage.getMainDocumentPart().getContent()` directly.
-
-The tag name `html2openxml-inherited-style` is reserved for internal cell-style wrappers and
-cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
-without invoking user handlers for `div` or re-running handlers from outside a table.
 
 ## Limitations
 

@@ -3,25 +3,35 @@ package com.denisfesenko.converter;
 import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.XmlUtils;
+import org.docx4j.jaxb.McSourceBindings;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.Body;
+import org.docx4j.wml.CTBackground;
 import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
+import org.docx4j.wml.Tc;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /** One traversal's block destination. Parts and relationships always belong to the supplied package. */
 final class ConversionOutput implements ContentAccessor, AutoCloseable {
-    // Keep this key in sync with RunUtils.OUTPUT_KEY. The bridge is suspended
-    // during direct package writes, so a custom handler cannot redirect subsequent output.
+    // See RunUtils.OUTPUT_KEY and TableHandler. A Tc requests cell rendering,
+    // a ConversionOutput scopes traversal, and a MainDocumentPart scopes direct writes.
     private static final String KEY = RunUtils.class.getName() + ".output";
 
     final WordprocessingMLPackage wordPackage;
     private final Body detached;
     private final Object previous;
     private Object detachedTree;
+
+    static Tc pendingCell(WordprocessingMLPackage wordPackage) {
+        Object output = wordPackage == null ? null : wordPackage.getUserData(KEY);
+        return output instanceof Tc ? (Tc) output : null;
+    }
 
     static ConversionOutput appendTo(WordprocessingMLPackage wordPackage) {
         return new ConversionOutput(wordPackage, null);
@@ -35,7 +45,12 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         this.wordPackage = wordPackage;
         this.detached = detached;
         previous = wordPackage == null ? null : wordPackage.getUserData(KEY);
-        if (detached != null || previous != null) wordPackage.setUserData(KEY, this);
+        // A cell handler or converter override can reenter after clearing the
+        // root. Check before traversal can trigger a reload from the saved DOCX.
+        if (previous instanceof MainDocumentPart) checkHandlerDocument((MainDocumentPart) previous);
+        if (detached != null || (previous != null && !(previous instanceof MainDocumentPart))) {
+            wordPackage.setUserData(KEY, this);
+        }
     }
 
     @Override
@@ -106,12 +121,13 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
     void withHandlerBody(Runnable handler) {
         if (detached == null) {
             handler.run();
+            if (previous instanceof MainDocumentPart) checkHandlerDocument((MainDocumentPart) previous);
             return;
         }
         var main = wordPackage.getMainDocumentPart();
         if (main == null) {
             handler.run();
-            checkMainPart(main);
+            checkHandlerDocument(main);
             return;
         }
 
@@ -120,46 +136,85 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         var model = wordPackage.getDocumentModel();
         var sections = model.getSections();
         var original = main.getJaxbElement();
-        // A refresh during the callback should still use the first section for image and table widths.
-        var section = sections.isEmpty() ? original.getBody().getSectPr() : sections.get(0).getSectPr();
+        // The model can still hold the previous section after XPath or a body edit.
+        // A lone paragraph section is authoritative only if the body has none.
+        var last = original.getBody().getSectPr();
+        var section = sections.isEmpty() || (sections.size() == 1 && last != null)
+                ? last : sections.get(0).getSectPr();
         detached.setSectPr(section == null ? null : XmlUtils.deepCopy(section));
 
         var temporary = RunUtils.getObjectFactory().createDocument();
         temporary.setBody(detached);
-        wordPackage.setUserData(KEY, null);
+        // Preserve document-wide metadata for cell handlers without exposing
+        // the original background to in-place edits from a failing callback.
+        boolean cell = previous instanceof Tc;
+        var ignorable = original.getIgnorable();
+        var bindings = cell ? McSourceBindings.of(original) : null;
+        var background = cell ? backgroundValues(original.getBackground()) : null;
+        if (cell) {
+            temporary.setIgnorable(ignorable);
+            if (bindings != null) McSourceBindings.set(temporary, bindings);
+            if (original.getBackground() != null) temporary.setBackground(XmlUtils.deepCopy(original.getBackground()));
+        }
+        wordPackage.setUserData(KEY, main);
         try {
             // Setting the root also invalidates the XPath binder for the previous document.
             main.setJaxbElement(temporary);
             handler.run();
-            checkMainPart(main);
-            // getContent() would silently reload the saved document if the handler cleared the root.
-            if (!main.isUnmarshalled()) {
-                throw new IllegalStateException("A handler cleared the temporary document root");
-            }
+            checkHandlerDocument(main);
             // XPath itself can rebuild the tree. Keep the final blocks in the stable output list.
             var content = main.getContent();
             if (content != detached.getContent()) {
                 ConverterUtils.replaceListContent(detached.getContent(), content);
                 detachedTree = new Object();
             }
+            if (cell) {
+                var current = main.getJaxbElement();
+                // docx4j stores namespace declarations separately from the prefix list.
+                var currentBindings = McSourceBindings.of(current);
+                if (!Objects.equals(ignorable, current.getIgnorable()) || !Objects.equals(bindings, currentBindings)) {
+                    original.setIgnorable(current.getIgnorable());
+                    McSourceBindings.set(original, currentBindings);
+                }
+                if (!Objects.equals(background, backgroundValues(current.getBackground()))) {
+                    original.setBackground(current.getBackground());
+                    if (original.getBackground() != null) original.getBackground().setParent(original);
+                }
+            }
         } finally {
             wordPackage.setUserData(KEY, this);
+            if (wordPackage.getMainDocumentPart() != main) wordPackage.setPartShortcut(main, Namespaces.DOCUMENT);
             main.setJaxbElement(original);
             // Returned blocks must not keep a temporary document alive through their parent chain.
             detached.setParent(null);
             detached.setSectPr(null);
-            if (wordPackage.getMainDocumentPart() != main) {
-                wordPackage.setPartShortcut(main, Namespaces.DOCUMENT);
-            }
             // docx4j refresh() replaces the section list. Only rescan the restored document
             // if the handler rebuilt the model against the temporary body.
             if (model.getSections() != sections) model.refresh();
         }
     }
 
-    private void checkMainPart(MainDocumentPart expected) {
-        if (wordPackage.getMainDocumentPart() != expected) {
+    // Picture elements have identity equality and can be edited in place. Snapshot their
+    // XML without serializing the body or paying that cost for plain color backgrounds.
+    private static List<?> backgroundValues(CTBackground background) {
+        if (background == null) return null;
+        if (!background.getAnyAndAny().isEmpty()) {
+            var document = RunUtils.getObjectFactory().createDocument();
+            document.setBackground(background);
+            return List.of(XmlUtils.marshaltoString(document));
+        }
+        return Arrays.asList(background.getColor(), background.getThemeColor(), background.getThemeTint(),
+                background.getThemeShade());
+    }
+
+    private void checkHandlerDocument(MainDocumentPart main) {
+        if (wordPackage.getMainDocumentPart() != main) {
             throw new IllegalStateException("A handler added or replaced the main document part. Discard the package.");
+        }
+        // The traversal can read the current paragraph as soon as the handler
+        // returns. getContent() would silently reload the stored document.
+        if (main != null && !main.isUnmarshalled()) {
+            throw new IllegalStateException("A handler cleared the document root");
         }
     }
 }
