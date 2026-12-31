@@ -29,10 +29,20 @@ to create Word documents.
 The library runs on **Java 11 or later** and is available from
 [Maven Central](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml).
 
-CI tests the example on Java 11, 17, and 25. The snippets assume a Java project. For Java 11, set
+[CI](CONTRIBUTING.md#continuous-integration) uses `javac --release 11` to compile the
+Usage and fragment examples against the JAR built from the current source. It runs
+them with `java` on Java 11, 17, and 25 without using the [Maven or Gradle launch commands](#usage).
+
+The snippets assume a Java project. For Java 11, set
 `<maven.compiler.release>11</maven.compiler.release>` in Maven's `<properties>`
-with Maven Compiler Plugin 3.6 or later. In Gradle, apply the Java plugin and use
-`java { toolchain { languageVersion.set(JavaLanguageVersion.of(11)) } }`.
+with Maven Compiler Plugin 3.6 or later.
+
+In Gradle, apply the Java plugin. To compile and run with JDK 11, use
+`java { toolchain { languageVersion.set(JavaLanguageVersion.of(11)) } }` and install
+JDK 11 locally or [configure a toolchain resolver](https://docs.gradle.org/current/userguide/toolchains.html#sub:download_repositories)
+to download it. To target Java 11 while running on a newer JDK, set
+[`options.release = 11`](https://docs.gradle.org/current/userguide/toolchains.html#sec:release-flag-toolchain)
+on the `JavaCompile` tasks instead.
 
 <!-- CI checks the xml, groovy, and kotlin dependency blocks under ## Installation. -->
 

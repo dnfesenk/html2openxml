@@ -15,8 +15,12 @@ bytecode, but the tests target Java 17 because [JUnit 6](https://junit.org/) req
 
 ## Local checks
 
-For all checks, use Python 3.8 or later, Maven, JDK 17 or later for the build, and a full
-JDK 11, including `javac`, for the [smoke check](scripts/readme_smoke.py). Run commands
+The minimum for local checks is **Python 3.12**, the only Python version CI tests.
+When discovery finds no tests, `unittest` reports success on older versions of Python
+and exits with status 5 starting in Python 3.12.
+
+Use Maven and JDK 17 or later for the build and a full JDK 11, including `javac`,
+for the [smoke check](scripts/readme_smoke.py). Run commands
 from the repository root and replace the example JDK paths with your own. For Java unit
 tests alone, run `mvn clean test` on JDK 17 or later.
 
@@ -29,6 +33,7 @@ including legacy `1.8` output, but continues with a warning if it cannot recogni
 ### POSIX shell
 
 ```sh
+python3 -c 'import sys; sys.version_info >= (3, 12) or sys.exit("Use Python 3.12 or later")' &&
 python3 -B -m unittest discover -s scripts &&
 JAVA_HOME=/path/to/jdk-17 mvn --batch-mode --no-transfer-progress clean verify \
   org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath \
@@ -39,12 +44,14 @@ JAVA_HOME=/path/to/jdk-17 mvn --batch-mode --no-transfer-progress clean verify \
 ### Windows PowerShell
 
 We haven't tested these commands on Windows. If the Python launcher is unavailable,
-replace `py -3` with `python` and make sure that `python` runs Python 3.8 or later.
+replace `py -3` with `python` throughout.
 
 ```powershell
 $previousJavaHome = $env:JAVA_HOME
 $previousExpectedJava = $env:EXPECTED_JAVA
 try {
+    py -3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'
+    if ($LASTEXITCODE -ne 0) { throw "Use Python 3.12 or later" }
     py -3 -B -m unittest discover -s scripts
     if ($LASTEXITCODE -ne 0) { throw "Python tests failed" }
     $env:JAVA_HOME = 'C:\Java\jdk-17'
@@ -82,19 +89,21 @@ try {
 ## Continuous integration
 
 The [workflow](.github/workflows/ci.yml) runs on pull requests, pushes to `main`, tags matching
-`v*` or `[0-9]*`, and manual triggers. Each job runs `mvn verify`, builds the runtime classpath,
-and sets `EXPECTED_JAVA` for the smoke check. The Java 17 job runs the Python tests before Maven.
+`v*` or `[0-9]*`, and manual triggers. All jobs use the [minimum Python version](#local-checks).
+The `Python checker tests` job runs the README and release checker tests independently of Maven.
+Each Java job runs `mvn verify`, builds the runtime classpath and sets `EXPECTED_JAVA`
+for the smoke check.
 
 On tag runs, CI requires an annotated `vX.Y.Z` tag. A numeric tag without the `v` also triggers
 CI and fails tag validation. The version must match the POM, all three README dependencies
 and a dated changelog heading. The heading date must match the tagger's timestamp in UTC.
 For local checks, supply `RELEASE_TAG` and `RELEASE_TAG_DATE` together or leave both unset.
 
-| Smoke check runtime | Build JDK | JUnit suite | Python tests |
-| --- | --- | --- | --- |
-| Java 11 | JDK 17 | Skipped with `-DskipTests` | Skipped |
-| Java 17 | JDK 17 | Full suite | Run |
-| Java 25 | JDK 25 | Full suite | Skipped |
+| Smoke check runtime | Build JDK | JUnit suite |
+| --- | --- | --- |
+| Java 11 | JDK 17 | Skipped with `-DskipTests` |
+| Java 17 | JDK 17 | Full suite |
+| Java 25 | JDK 25 | Full suite |
 
 CI compiles both examples with `javac`. It does not exercise the Maven or Gradle launch commands.
 If execution or DOCX validation fails after the example creates a file, look for
@@ -261,7 +270,7 @@ Stop on any failure. Wait until Maven Central serves the release before merging 
 
 3. Push the release branch. In **Actions → CI → Run workflow**, select that branch and
    start a manual run. Confirm its full commit SHA matches `git rev-parse HEAD` and wait
-   for all three [CI jobs](#continuous-integration) to pass. Pull request CI tests the
+   for all [CI jobs](#continuous-integration) to pass. Pull request CI tests the
    [merge commit](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
    and cannot replace this run.
 
