@@ -238,24 +238,130 @@ class ContentControlTest {
     }
 
     @Test
+    void rejectsLockedRowAndCellControlsInsideTheTarget() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var target = control("target", "");
+        document.getMainDocumentPart().getContent().add(target);
+        var blocks = target.getSdtContent().getContent();
+        String cell = "<w:tc><w:p/></w:tc>";
+        String locked = """
+                <w:sdt><w:sdtPr><w:lock w:val="sdtLocked"/></w:sdtPr>
+                  <w:sdtContent>%s</w:sdtContent>
+                </w:sdt>
+                """;
+        for (String table : List.of(locked.formatted("<w:tr>" + cell + "</w:tr>"),
+                "<w:tr>" + locked.formatted(cell) + "</w:tr>")) {
+            blocks.add(XmlUtils.unmarshalString("<w:tbl xmlns:w='" + Namespaces.NS_WORD12 + "'>" + table + "</w:tbl>"));
+            assertRejected(document, "target", "nested", "sdtLocked");
+            blocks.remove(1);
+        }
+    }
+
+    @Test
+    void replacesUnlockedNestedControlsAndCompleteMoveRanges() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var target = control("target", "");
+        document.getMainDocumentPart().getContent().add(target);
+        var blocks = target.getSdtContent().getContent();
+        blocks.add(control("target", "<w:lock w:val='unlocked'/>"));
+        blocks.add(new SdtBlock());
+        blocks.add(paragraph("""
+                <w:moveFromRangeStart w:id="7" w:name="m" w:author="A" w:date="2026-01-01T00:00:00Z"/>
+                <w:moveFromRangeEnd w:id="7"/>
+                <w:moveToRangeStart w:id="8" w:name="m" w:author="A" w:date="2026-01-01T00:00:00Z"/>
+                <w:moveToRangeEnd w:id="8"/>
+                """));
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(target));
+        assertEquals(1, target.getSdtContent().getContent().size());
+    }
+
+    @Test
+    void complexFieldsMustBalanceInDocumentOrder() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var target = control("target", "<w:showingPlcHdr/>");
+        var body = document.getMainDocumentPart().getContent();
+        var blocks = target.getSdtContent().getContent();
+        String begin = "<w:r><w:fldChar w:fldCharType='begin'/></w:r>";
+        String separate = "<w:r><w:fldChar w:fldCharType='separate'/></w:r>";
+        String end = "<w:r><w:fldChar w:fldCharType='end'/></w:r>";
+        body.addAll(List.of(target, paragraph(end)));
+        blocks.add(paragraph(begin + begin + end));
+        assertRejected(document, "target", "field", "begin");
+        body.add(0, paragraph(begin));
+        blocks.set(1, paragraph(end + begin));
+        assertRejected(document, "target", "field", "end");
+        blocks.set(1, paragraph(separate));
+        assertRejected(document, "target", "field separator");
+        blocks.set(1, paragraph(begin + begin + separate + end));
+        blocks.add(paragraph(separate + end));
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(target));
+    }
+
+    @Test
+    void permissionAndMoveRangesMustMatchByKindAndId() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var target = control("target", "");
+        document.getMainDocumentPart().getContent().add(target);
+        var blocks = target.getSdtContent().getContent();
+        blocks.add(paragraph("<w:moveFromRangeStart w:id='7'/><w:moveToRangeEnd w:id='7'/>"));
+        assertRejected(document, "target", "moveToRange", "end", "7");
+        blocks.set(1, paragraph("<w:permStart w:id='abc'/><w:permEnd w:id='def'/>"));
+        assertRejected(document, "target", "perm", "end", "def");
+        blocks.set(1, paragraph("<w:permStart w:id='abc'/><w:permEnd w:id='abc'/>"));
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(target));
+    }
+
+    @Test
+    void eachRepeatedIdRequiresItsOwnMatchingEnd() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var target = control("target", "");
+        var body = document.getMainDocumentPart().getContent();
+        body.add(target);
+        var blocks = target.getSdtContent().getContent();
+        blocks.add(paragraph("""
+                <w:bookmarkStart w:id="0" w:name="_Toc123"/>
+                <w:bookmarkStart w:id="0" w:name="inner"/>
+                <w:bookmarkEnd w:id="0"/>
+                """));
+        body.add(paragraph("<w:bookmarkEnd w:id='0'/>"));
+        assertRejected(document, "target", "bookmark start", "_Toc123", "0");
+        blocks.add(body.remove(1));
+        blocks.add(paragraph("""
+                <w:commentRangeStart w:id="4"/><w:commentRangeStart w:id="4"/><w:commentRangeEnd w:id="4"/>
+                """));
+        body.add(paragraph("<w:commentRangeEnd w:id='4'/>"));
+        assertRejected(document, "target", "comment range start", "4");
+        blocks.add(body.remove(1));
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(target));
+    }
+
+    @Test
     void rangesMustHaveBothEndsInsideOrBothOutsideTheControl() throws Exception {
         var document = WordprocessingMLPackage.createPackage();
         var body = document.getMainDocumentPart().getContent();
         var target = control("target", "");
         var blocks = target.getSdtContent().getContent();
-        for (String range : List.of("bookmark", "commentRange")) {
-            String expected = range.equals("bookmark") ? "bookmark" : "comment range";
+        for (String range : List.of("bookmark", "commentRange", "perm", "moveFromRange", "moveToRange")) {
+            String expected = switch (range) {
+                case "commentRange" -> "comment range";
+                case "perm" -> "permission range";
+                default -> range;
+            };
             var start = paragraph("<w:" + range + "Start w:id='7'/>");
             var end = paragraph("<w:" + range + "End w:id='7'/>");
             body.clear();
             body.addAll(List.of(target, end));
             blocks.add(start);
-            assertRejected(document, "target", expected + " start");
+            assertRejected(document, "target", expected + " start", "7");
             blocks.remove(start);
             body.clear();
             body.addAll(List.of(start, target));
             blocks.add(end);
-            assertRejected(document, "target", expected + " end");
+            assertRejected(document, "target", expected + " end", "7");
             blocks.remove(end);
         }
         body.clear();

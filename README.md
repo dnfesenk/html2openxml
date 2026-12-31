@@ -204,9 +204,13 @@ data bindings and other control types. Prepare the template as follows.
 - Clear both locking options in Word's properties for the target and any controls
   inside it. Even a deletion-only lock (`sdtLocked`) prevents replacement.
   A `w:lock` without a value defaults to unlocked.
-- Keep section breaks outside the target. Put both ends of each bookmark or
-  comment range inside the target or both outside. The converter rejects a
-  section break or unmatched marker inside the target.
+- Keep section breaks outside the target. Keep complex fields intact, including
+  their separators. Put both ends of each bookmark, comment range, permission
+  range or tracked move range inside the target or both outside. The converter
+  rejects section breaks and unmatched markers inside the target.
+- Replacement removes bookmarks inside the target. Keep bookmarks used by
+  cross-references or internal links elsewhere in the document outside the
+  target so those references continue to work.
 
 The method calls the public [`convertFragment`](#inserting-html-fragments) and
 checks the live target again before replacing its entire content container.

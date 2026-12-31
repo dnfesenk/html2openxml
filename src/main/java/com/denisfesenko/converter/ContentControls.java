@@ -12,6 +12,10 @@ import org.docx4j.wml.CTDataBinding;
 import org.docx4j.wml.CTEmpty;
 import org.docx4j.wml.CTLock;
 import org.docx4j.wml.CTMarkupRange;
+import org.docx4j.wml.CTMoveBookmark;
+import org.docx4j.wml.CTMoveFromRangeEnd;
+import org.docx4j.wml.CTMoveToRangeEnd;
+import org.docx4j.wml.CTPerm;
 import org.docx4j.wml.CTSdtComboBox;
 import org.docx4j.wml.CTSdtDate;
 import org.docx4j.wml.CTSdtDocPart;
@@ -19,7 +23,10 @@ import org.docx4j.wml.CTSdtDropDownList;
 import org.docx4j.wml.CTSdtText;
 import org.docx4j.wml.CommentRangeEnd;
 import org.docx4j.wml.CommentRangeStart;
+import org.docx4j.wml.FldChar;
 import org.docx4j.wml.P;
+import org.docx4j.wml.RangePermissionStart;
+import org.docx4j.wml.STFldCharType;
 import org.docx4j.wml.STLock;
 import org.docx4j.wml.SdtBlock;
 import org.docx4j.wml.SdtElement;
@@ -27,9 +34,11 @@ import org.docx4j.wml.SdtPr;
 import org.docx4j.wml.Tag;
 
 import java.math.BigInteger;
-import java.util.HashSet;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
 final class ContentControls {
     private ContentControls() {}
@@ -55,7 +64,9 @@ final class ContentControls {
         String description = "Content control '" + tag + "'";
         checkLocks(match.getSdtPr(), description + " is locked");
         validateType(match.getSdtPr(), description);
-        validateContents(match, description);
+        if (match.getSdtContent() != null) {
+            new ContentCheck(description).validate(match.getSdtContent());
+        }
         return match;
     }
 
@@ -97,42 +108,121 @@ final class ContentControls {
     }
 
     // Only inspect the matched control's contents for structures replacement would damage.
-    private static void validateContents(SdtBlock control, String description) {
-        if (control.getSdtContent() == null) return;
-        Set<BigInteger> bookmarks = new HashSet<>();
-        Set<BigInteger> comments = new HashSet<>();
-        new TraversalUtil(control.getSdtContent(), new TraversalUtil.CallbackImpl() {
-            @Override
-            public List<Object> apply(Object value) {
-                if (value == null) return null;
-                if (value instanceof P) {
-                    var properties = ((P) value).getPPr();
-                    if (properties != null && properties.getSectPr() != null) {
-                        throw new IllegalArgumentException(description + " contains a section break");
-                    }
-                } else if (value instanceof SdtElement) {
-                    checkLocks(((SdtElement) value).getSdtPr(), description + " contains a locked nested control");
-                }
-                // Exact bookmark classes exclude move markers, which extend them.
-                if (value.getClass() == CTBookmark.class) {
-                    bookmarks.add(((CTBookmark) value).getId());
-                } else if (value.getClass() == CTMarkupRange.class) {
-                    if (!bookmarks.remove(((CTMarkupRange) value).getId())) {
-                        throw new IllegalArgumentException(description + " contains an unmatched bookmark end");
-                    }
-                } else if (value instanceof CommentRangeStart) {
-                    comments.add(((CommentRangeStart) value).getId());
-                } else if (value instanceof CommentRangeEnd && !comments.remove(((CommentRangeEnd) value).getId())) {
-                    throw new IllegalArgumentException(description + " contains an unmatched comment range end");
-                }
-                return null;
-            }
-        }, McMode.ALL);
-        if (!bookmarks.isEmpty()) {
-            throw new IllegalArgumentException(description + " contains an unmatched bookmark start");
+    private static final class ContentCheck {
+        private final String description;
+        private final Ranges<BigInteger> bookmarks = new Ranges<>("bookmark");
+        private final Ranges<BigInteger> comments = new Ranges<>("comment range");
+        private final Ranges<String> permissions = new Ranges<>("permission range");
+        private final Ranges<BigInteger> movesFrom = new Ranges<>("moveFromRange");
+        private final Ranges<BigInteger> movesTo = new Ranges<>("moveToRange");
+        private int fieldDepth;
+
+        ContentCheck(String description) {
+            this.description = description;
         }
-        if (!comments.isEmpty()) {
-            throw new IllegalArgumentException(description + " contains an unmatched comment range start");
+
+        void validate(Object content) {
+            visit(content);
+            if (fieldDepth != 0) throw unmatched("field begin");
+            for (var ranges : List.of(bookmarks, comments, permissions, movesFrom, movesTo)) {
+                ranges.checkClosed();
+            }
+        }
+
+        private void visit(Object item) {
+            Object value = XmlUtils.unwrap(item);
+            if (value == null) return;
+            if (value instanceof P) {
+                var properties = ((P) value).getPPr();
+                if (properties != null && properties.getSectPr() != null) {
+                    throw new IllegalArgumentException(description + " contains a section break");
+                }
+            } else if (value instanceof SdtElement) {
+                checkLocks(((SdtElement) value).getSdtPr(), description + " contains a locked nested control");
+            } else if (value instanceof FldChar) {
+                checkField(((FldChar) value).getFldCharType());
+            } else if (value instanceof CTMoveBookmark) {
+                // CTMoveBookmark extends CTBookmark, so handle it before ordinary bookmarks.
+                startMove(item, (CTMoveBookmark) value);
+            } else if (value instanceof CTMoveFromRangeEnd) {
+                movesFrom.end(((CTMoveFromRangeEnd) value).getId());
+            } else if (value instanceof CTMoveToRangeEnd) {
+                movesTo.end(((CTMoveToRangeEnd) value).getId());
+            } else if (value instanceof CTBookmark) {
+                var bookmark = (CTBookmark) value;
+                bookmarks.start(bookmark.getId(), bookmark.getName());
+            } else if (value.getClass() == CTMarkupRange.class) {
+                bookmarks.end(((CTMarkupRange) value).getId());
+            } else if (value instanceof CommentRangeStart) {
+                comments.start(((CommentRangeStart) value).getId(), null);
+            } else if (value instanceof CommentRangeEnd) {
+                comments.end(((CommentRangeEnd) value).getId());
+            } else if (value instanceof RangePermissionStart) {
+                permissions.start(((RangePermissionStart) value).getId(), null);
+            } else if (value instanceof CTPerm) {
+                permissions.end(((CTPerm) value).getId());
+            }
+
+            // CallbackImpl unwraps children before visiting them, losing the move direction.
+            var children = TraversalUtil.getChildrenImpl(value, McMode.ALL);
+            if (children != null) {
+                for (Object child : children) visit(child);
+            }
+        }
+
+        private void startMove(Object item, CTMoveBookmark move) {
+            String name = item instanceof JAXBElement<?> ? ((JAXBElement<?>) item).getName().getLocalPart() : "";
+            if ("moveFromRangeStart".equals(name)) {
+                movesFrom.start(move.getId(), move.getName());
+            } else if ("moveToRangeStart".equals(name)) {
+                movesTo.start(move.getId(), move.getName());
+            } else {
+                throw new IllegalArgumentException(description + " contains a move start without a direction (ID "
+                        + move.getId() + ")");
+            }
+        }
+
+        private void checkField(STFldCharType type) {
+            if (type == STFldCharType.BEGIN) {
+                fieldDepth++;
+            } else if (type == STFldCharType.END) {
+                if (fieldDepth == 0) throw unmatched("field end");
+                fieldDepth--;
+            } else if (type == STFldCharType.SEPARATE && fieldDepth == 0) {
+                throw unmatched("field separator");
+            }
+        }
+
+        private IllegalArgumentException unmatched(String marker) {
+            return new IllegalArgumentException(description + " contains an unmatched " + marker);
+        }
+
+        private final class Ranges<K> {
+            private final String kind;
+            // More than one start can be open for the same ID. Retain names for diagnostics.
+            private final Map<K, Deque<String>> starts = new LinkedHashMap<>();
+
+            Ranges(String kind) {
+                this.kind = kind;
+            }
+
+            void start(K id, String name) {
+                starts.computeIfAbsent(id, key -> new ArrayDeque<>()).push(name == null ? "" : name);
+            }
+
+            void end(K id) {
+                var names = starts.get(id);
+                if (names == null) throw unmatched(kind + " end (ID " + id + ")");
+                names.pop();
+                if (names.isEmpty()) starts.remove(id);
+            }
+
+            void checkClosed() {
+                if (starts.isEmpty()) return;
+                var first = starts.entrySet().iterator().next();
+                String name = first.getValue().peek();
+                throw unmatched(kind + " start (ID " + first.getKey() + (name.isEmpty() ? "" : ", " + name) + ")");
+            }
         }
     }
 

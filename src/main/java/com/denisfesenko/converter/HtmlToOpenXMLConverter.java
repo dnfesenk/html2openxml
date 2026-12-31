@@ -212,8 +212,10 @@ public class HtmlToOpenXMLConverter {
      * inline controls, nested controls, table cells, headers and footers are excluded from lookup.
      * The target and its descendants must be unlocked. Even a deletion-only lock
      * ({@code sdtLocked}) prevents replacement. A lock with no value defaults to unlocked.
-     * Keep section breaks outside the target. Both ends of each bookmark or comment
-     * range must be inside the target or both outside.
+     * Keep section breaks outside the target. Keep the markers of each complex field,
+     * bookmark, comment range, permission range or tracked move range together, either
+     * inside or outside the target. Replacement removes bookmarks inside the target
+     * and can break references to them elsewhere in the document.
      *
      * <p>Each call replaces the entire content container and clears the placeholder display
      * flag. Fetch the current content again after replacement. The control retains its
@@ -236,7 +238,7 @@ public class HtmlToOpenXMLConverter {
      * @throws IllegalArgumentException if the tag is blank, the main part is missing, the tag
      *         matches zero or multiple top-level block controls, the control is locked,
      *         data-bound or not rich text, it contains a locked control, section break or
-     *         unmatched bookmark or comment range marker, or fragment validation fails
+     *         unmatched field or range marker, or fragment validation fails
      * @throws IllegalStateException if a handler replaces the main part or leaves its root cleared,
      *         an existing image cannot be read for the size check, or embedding an image fails
      */
