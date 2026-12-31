@@ -43,19 +43,45 @@ RELATED_PARTS = {
 }
 
 
+def possible_setext_title(line):
+    """Exclude common blocks that can precede a horizontal rule."""
+    if not re.match(r"^ {0,3}[^\s>]", line):
+        return False
+    title = line.strip()
+    # Link and footnote definitions or HTML can start their own blocks.
+    if re.match(r"\[[^\]]+\]:|<[/?!A-Za-z]", title):
+        return False
+    # Empty ATX headings and list items have no title text.
+    return not re.fullmatch(r"#{1,6}|[-+*]|[0-9]{1,9}[.)]", title)
+
+
+def starts_html_block(line, paragraph_start):
+    """Common block tags can interrupt prose. Other tags must stand alone at a paragraph boundary."""
+    if re.match(r"^ {0,3}</?(?:p|center|div|h[1-6]|ul|ol|dl|summary|section)(?=[ \t/>]|$)", line, re.I):
+        return True
+    tag = r" {0,3}</?[A-Za-z][A-Za-z0-9-]*(?:[ \t][^<>]*)?/?>[ \t]*"
+    return paragraph_start and re.fullmatch(tag, line) is not None
+
+
 def markdown_blocks(text, *, other_headings=False):
     """Yield visible headings and fenced examples, preserving comments inside code."""
     fence = None
     comment = False
-    # Only a whole paragraph can be a standalone underlined release heading.
+    html_block = False
+    list_indents = [0]
+    document = "CHANGELOG.md" if other_headings else "README.md"
+    # Only check for single-line setext headings at the start of a paragraph.
     paragraph_start = True
-    underline = re.compile(r" {0,3}(?:=+|-+)\s*")
+    underline = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
     # splitlines() would turn invalid characters inside snippets into newlines.
     source = re.split(r"\r\n|\r|\n", text)
     for index, line in enumerate(source):
+        location = f"{document} line {index + 1}"
         if fence:
-            closing = line.strip()
+            closing = line.strip(" \t")
             if closing.startswith(fence) and not closing.strip(fence[0]) and not line.startswith("    "):
+                if re.match(r" *\t", line):
+                    raise RuntimeError(f"{location}: replace tab indentation on the closing fence with 0–3 spaces")
                 yield "code", language, "\n".join(lines) + "\n"
                 fence = None
                 paragraph_start = True
@@ -63,47 +89,104 @@ def markdown_blocks(text, *, other_headings=False):
                 lines.append(line)
             continue
 
-        # Only block comments may span lines. Inline code can contain literal <!--.
-        while comment or line.lstrip().startswith("<!--"):
-            if not comment:
-                line = line.lstrip()[4:]
-            _, end, line = line.partition("-->")
-            comment = not end
-            if comment:
-                break
+        # Track list content columns so dedenting can return to a parent item.
+        expanded = line.expandtabs(4)
+        was_in_list = len(list_indents) > 1
+        if not comment and expanded.strip(" "):
+            indent = len(expanded) - len(expanded.lstrip(" "))
+            while list_indents[-1] > indent:
+                list_indents.pop()
+        list_indent = list_indents[-1]
+
+        # GitHub includes the whole closing line in the HTML block.
+        stripped = line.lstrip(" \t")
+        if not comment and stripped.startswith("<!--"):
+            if not re.match(r"^ {0,3}<!--", line):
+                raise RuntimeError(f"{location}: move HTML comments outside lists and indent with at most "
+                                   "three spaces. Use fenced code to display a literal comment")
+            if stripped.startswith(("<!-->", "<!--->")):
+                raise RuntimeError(f"{location}: unsupported HTML comment opener. Use <!-- note -->")
+            line = stripped[4:]
+            comment = True
+            comment_location = location
         if comment:
+            _, end, tail = line.partition("-->")
+            if tail.strip(" \t"):
+                raise RuntimeError(f"{location}: move text after --> to a new line")
+            comment = not end
+            paragraph_start = True
             continue
-        opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line)
-        if opening and not (opening[1][0] == "`" and "`" in opening[2]):
+
+        if re.match(r"^ {0,3}<(pre|script|style|textarea|div|details|table)(?=[ \t>]|$)", line, re.I):
+            raise RuntimeError(f"{location}: raw HTML blocks are unsupported. "
+                               "Use Markdown for layout or fenced code for HTML examples")
+
+        # These HTML blocks end at a blank line, even if the tag has already closed.
+        if not line.strip(" \t"):
+            html_block = False
+        elif not list_indent and starts_html_block(line, paragraph_start):
+            html_block = True
+
+        # A horizontal rule can resemble a list marker or the title above an underline.
+        if re.fullmatch(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*", line):
+            paragraph_start = True
+            continue
+
+        # Only an ordered list starting at 1 can interrupt a paragraph.
+        item = re.match(r"^ {0,3}(?:[-+*]|([0-9]{1,9})[.)]) +(?=\S)", expanded[list_indent:])
+        if item and (paragraph_start or was_in_list or item[1] in (None, "1")):
+            list_indent += item.end()
+            list_indents.append(list_indent)
+        content = expanded[list_indent:]
+        quote = re.match(r"^ {0,3}>(?: {0,4}>)* ?", content)
+        if quote:
+            content = content[quote.end():]
+        opening = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", content)
+        if opening and opening[1][0] == "`" and "`" in opening[2]:
+            opening = None
+        heading = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)", line.rstrip(" \t"))
+        if html_block and (heading or opening):
+            raise RuntimeError(f"{location}: leave a blank line after the HTML block")
+        if opening:
+            if quote:
+                raise RuntimeError(f"{location}: put fenced code blocks outside block quotes")
+            if list_indent:
+                raise RuntimeError(f"{location}: put fenced code blocks outside lists")
             fence, info = opening.groups()
+            fence_location = location
             words = info.partition("{")[0].lower().split()
             language = words[0] if words else ""
             lines = []
             continue
-        heading = re.match(r"^ {0,3}(#{1,6})\s+(.+)", line.rstrip())
-        if heading and (other_headings or len(heading[1]) <= 2):
-            yield "heading", heading[1], re.sub(r"\s+#+$", "", heading[2])
-        elif (other_headings and paragraph_start and re.match(r"^ {0,3}\S", line)
-              and index + 1 < len(source) and underline.fullmatch(source[index + 1])):
+        if heading:
+            if other_headings or len(heading[1]) <= 2:
+                yield "heading", heading[1], re.sub(r"[ \t]+#+$", "", heading[2])
+        elif (paragraph_start and not item and index + 1 < len(source)
+              and underline.fullmatch(source[index + 1]) and source[index + 1].startswith(" " * list_indent)
+              and possible_setext_title(line)):
+            if not other_headings:
+                raise RuntimeError(f"{location}: unsupported setext heading. "
+                                   "Use # for a title, ## for a section or ### for a subsection")
             yield "heading", "setext", line.strip()
         paragraph_start = not line.strip() or bool(heading) or bool(underline.fullmatch(line))
     if fence:
-        raise RuntimeError("Unclosed code fence")
+        raise RuntimeError(f"{fence_location}: Unclosed code fence. Indent the closing fence with 0–3 spaces")
     if comment:
-        raise RuntimeError("Unclosed HTML comment")
+        raise RuntimeError(f"{comment_location}: Unclosed HTML comment")
 
 
 def fenced_blocks(readme, heading):
+    """Validate the whole README, collecting examples only from the first matching section."""
     active = False
-    result = []
+    result = None
     for kind, label, content in markdown_blocks(readme):
         if kind == "heading":
+            active = result is None and label == "##" and content == heading
             if active:
-                break
-            active = label == "##" and content == heading
+                result = []
         elif active:
             result.append((label, content))
-    if not active:
+    if result is None:
         raise RuntimeError(f"README {heading} section not found")
     return result
 
