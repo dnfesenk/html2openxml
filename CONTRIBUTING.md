@@ -15,8 +15,9 @@ bytecode, but the tests target Java 17 because [JUnit 6](https://junit.org/) req
 
 ## Local checks
 
-The minimum for local checks is **Python 3.12** because `unittest` exits with an error
-when discovery finds no tests. CI tests only this Python version.
+The minimum for local checks is **Python 3.12**, the only Python version CI tests.
+When discovery finds no tests, `unittest` reports success on older versions of Python
+and exits with status 5 starting in Python 3.12.
 
 Use Maven and JDK 17 or later for the build and a full JDK 11, including `javac`,
 for the [smoke check](scripts/readme_smoke.py). Run commands

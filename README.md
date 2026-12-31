@@ -29,9 +29,9 @@ to create Word documents.
 The library runs on **Java 11 or later** and is available from
 [Maven Central](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml).
 
-[CI](CONTRIBUTING.md#continuous-integration) compiles the Usage and fragment examples
-with `javac --release 11` and runs them with `java` on Java 11, 17, and 25 without
-using the [Maven or Gradle launch commands](#usage).
+[CI](CONTRIBUTING.md#continuous-integration) uses `javac --release 11` to compile the
+Usage and fragment examples against the JAR built from the current source. It runs
+them with `java` on Java 11, 17, and 25 without using the [Maven or Gradle launch commands](#usage).
 
 The snippets assume a Java project. For Java 11, set
 `<maven.compiler.release>11</maven.compiler.release>` in Maven's `<properties>`
