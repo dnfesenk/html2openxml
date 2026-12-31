@@ -20,6 +20,7 @@ import org.docx4j.wml.SectPr;
 import org.docx4j.wml.Tbl;
 import org.docx4j.wml.Tc;
 import org.docx4j.wml.Tr;
+import org.jsoup.Jsoup;
 import org.jsoup.nodes.Node;
 import org.junit.jupiter.api.Test;
 
@@ -94,6 +95,8 @@ class IsolatedHandlerTest {
         var nested = withMarker(clear);
         var reentrant = withMarker(pkg -> nested.convert("<marker></marker>tail", pkg));
         var read = handler(clear.andThen(pkg -> RunUtils.getCurrentParagraph(pkg)));
+        var node = Jsoup.parse("<table><tr><td>in</td></tr></table>").selectFirst("table");
+        var table = handler(clear.andThen(pkg -> new TableHandler().addConverter(converter).handleTag(node, pkg)));
         // A registered marker makes traversal inspect the current blocks before RunUtils reads them.
         var append = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {}))) {
             @Override
@@ -103,7 +106,9 @@ class IsolatedHandlerTest {
             }
         };
         for (var custom : List.of(reentrant, new HtmlToOpenXMLConverter(Map.of("marker", read)),
-                new HtmlToOpenXMLConverter(Map.of("marker", read)) { }, append)) {
+                new HtmlToOpenXMLConverter(Map.of("marker", read)) { }, append,
+                new HtmlToOpenXMLConverter(Map.of("marker", table)),
+                new HtmlToOpenXMLConverter(Map.of("marker", table)) { })) {
             assertThrows(IllegalStateException.class, () -> custom.convert(
                     "<table><tr><td><marker></marker>after</td></tr></table>", target));
             assertSame(original, main.getJaxbElement());
@@ -123,6 +128,18 @@ class IsolatedHandlerTest {
             queryParagraphs(target);
             assertSame(before, main.getContent().get(0));
         }
+    }
+
+    @Test
+    void configuredImageLimitsPreserveExistingXPathReferencesInCells() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var before = main.getJAXBNodesViaXPath("//w:p", false).get(0);
+        var configured = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler(1024, 2048)));
+        configured.convert("<table><tr><td><img alt='fallback'></td></tr></table>", target);
+        queryParagraphs(target);
+        assertSame(before, main.getContent().get(0));
+        assertEquals("fallback", TextUtils.getText(main.getContent().get(1)));
     }
 
     @Test
@@ -277,6 +294,41 @@ class IsolatedHandlerTest {
             var table = (Tbl) target.getMainDocumentPart().getContent().get(1);
             assertEquals(BigInteger.valueOf(6000), table.getTblGrid().getGridCol().get(0).getW());
         }
+    }
+
+    @Test
+    void cellHandlersUseTheLiveSingleSectionAfterTheModelWasCached() throws Exception {
+        var handlers = Map.of("marker", handler(pkg -> {
+            var body = pkg.getMainDocumentPart().getJaxbElement().getBody();
+            assertEquals(BigInteger.valueOf(18000), body.getSectPr().getPgSz().getW());
+            var replacement = XmlUtils.deepCopy(body.getSectPr());
+            width(replacement, 7777);
+            body.setSectPr(replacement);
+        }));
+        for (boolean subclass : List.of(false, true)) {
+            var target = converter.convert("prefix");
+            var body = target.getMainDocumentPart().getJaxbElement().getBody();
+            width(body.getSectPr(), 6000);
+            converter.convert("<table><tr><td>first</td></tr></table>", target);
+            var live = XmlUtils.deepCopy(body.getSectPr());
+            width(live, 18000);
+            body.setSectPr(live);
+            var custom = subclass ? new HtmlToOpenXMLConverter(handlers) { } : new HtmlToOpenXMLConverter(handlers);
+            custom.convert("<table><tr><td><marker></marker>cell</td></tr></table>", target);
+            assertEquals(BigInteger.valueOf(subclass ? 7777 : 18000), body.getSectPr().getPgSz().getW());
+            if (!subclass) assertSame(live, body.getSectPr());
+        }
+    }
+
+    @Test
+    void subclassCellEditsDoNotChangeTheFirstParagraphSection() throws Exception {
+        var target = twoSections();
+        var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+        var handlers = Map.of("marker", handler(pkg ->
+                width(pkg.getMainDocumentPart().getJaxbElement().getBody().getSectPr(), 7777)));
+        new HtmlToOpenXMLConverter(handlers) { }.convert(
+                "<table><tr><td><marker></marker>cell</td></tr></table>", target);
+        assertEquals(BigInteger.valueOf(4000), first.getPgSz().getW());
     }
 
     @Test
@@ -740,8 +792,42 @@ class IsolatedHandlerTest {
         custom.convert("<table><tr><td><marker></marker>cell</td></tr></table>", target);
         assertEquals("w14 w15", root.getIgnorable());
         assertEquals("445566", root.getBackground().getColor());
+        assertSame(root, root.getBackground().getParent());
         assertEquals(BigInteger.valueOf(4000), first.getPgSz().getW());
         assertEquals(BigInteger.valueOf(14000), root.getBody().getSectPr().getPgSz().getW());
+    }
+
+    @Test
+    void builtInCellHandlerCanRemoveBackgroundAndIgnorable() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        root.setIgnorable("w14");
+        root.setBackground(RunUtils.getObjectFactory().createCTBackground());
+        withMarker(pkg -> {
+            var cell = pkg.getMainDocumentPart().getJaxbElement();
+            cell.setIgnorable(null);
+            cell.setBackground(null);
+        }).convert("<table><tr><td><marker></marker>cell</td></tr></table>", target);
+        assertNull(root.getIgnorable());
+        assertNull(root.getBackground());
+    }
+
+    @Test
+    void unchangedCellMetadataKeepsTheOriginalBackgroundAndDirectRootEdits() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        background.setColor("112233");
+        String html = "<table><tr><td><marker></marker>cell</td></tr></table>";
+        withMarker(pkg -> {
+            root.setIgnorable("w14");
+            root.setBackground(background);
+        }).convert(html, target);
+        assertEquals("w14", root.getIgnorable());
+        assertSame(background, root.getBackground());
+        withMarker(pkg -> background.setColor("445566")).convert(html, target);
+        assertSame(background, root.getBackground());
+        assertEquals("445566", root.getBackground().getColor());
     }
 
     @Test

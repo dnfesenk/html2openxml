@@ -325,9 +325,10 @@ This example allows 5 MiB per image and 20 MiB per document.
 var converter = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler(5 * 1024 * 1024, 20L * 1024 * 1024)));
 ```
 
-Both limits must be positive. The one-argument
-constructor changes only the per-image limit and keeps the default document budget.
-Oversized inputs raise `IllegalArgumentException`.
+Both limits must be positive. The one-argument constructor changes only the per-image
+limit and keeps the default document budget. Oversized inputs raise `IllegalArgumentException`.
+Configuring `ImageHandler` this way keeps built-in cell rendering and preserves the XPath
+binder. An `ImageHandler` subclass is treated as a custom handler.
 
 ## Custom Tag Handlers
 
@@ -370,8 +371,13 @@ the document before the table instead. A content list obtained inside a built-in
 is detached after conversion. Adding blocks to it later has no effect on the document.
 
 The temporary document includes the background and `mc:Ignorable` value. The converter
-copies those properties back when the handler returns successfully. For layout, handlers
-see a copy of the **first section's** settings, even when the document has several sections.
+applies changes to these properties when the handler returns successfully, including
+removals. If you replace the document root, carry over both properties to keep them.
+Fetch the background again after conversion if it contains picture elements. A handler
+can replace those elements with copies even when it leaves the picture unchanged.
+
+For layout, handlers see a copy of the **first section's** settings, even when the
+document has several sections.
 Edits to this copy are discarded. Make section changes outside cell handlers and avoid
 editing live sections through the shared document model.
 
@@ -385,9 +391,10 @@ Adding or replacing the main document part in a cell throws `IllegalStateExcepti
 If the handler itself throws, its exception propagates. Discard the package after a main
 part replacement because restoring the original shortcut cannot undo relationship changes.
 
-Never clear the main document root with `setJaxbElement(null)`. Leaving it cleared,
-accessing blocks through `RunUtils` or starting another conversion while it is cleared raises
-`IllegalStateException`. Calling docx4j's `getContent()` directly on a cleared part can
+Never clear the main document root with `setJaxbElement(null)`. Leaving it cleared raises
+`IllegalStateException`. The same check applies when accessing blocks through `RunUtils`,
+rendering a table directly with `TableHandler` or starting another conversion.
+Calling docx4j's `getContent()` directly on a cleared part can
 reload the saved document into the cell before the converter can detect the change.
 
 If a cell fails, the converter restores the enclosing body and omits the unfinished table.
@@ -401,6 +408,10 @@ Running a custom handler in a built-in table cell resets the docx4j XPath binder
 A converter subclass can also reset it when a cell handler runs XPath for the first time.
 Even with `refreshXmlFirst=false`, the next query can invalidate references obtained
 before conversion. Edits through stale references can be lost.
+
+Running XPath in every callback can rebuild the growing cell on each call. Total
+query time can grow quadratically with the number of blocks. For frequent reads,
+iterate over the current content list or query once after conversion.
 
 To edit the first paragraph after appending a table, use the paragraph returned by
 the new query. This example uses the converter registered above in a method that

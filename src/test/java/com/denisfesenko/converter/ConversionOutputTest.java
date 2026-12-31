@@ -1,6 +1,7 @@
 package com.denisfesenko.converter;
 
 import com.denisfesenko.core.TagHandler;
+import com.denisfesenko.handler.TableHandler;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.TextUtils;
 import org.docx4j.XmlUtils;
@@ -17,6 +18,7 @@ import org.docx4j.wml.STBrType;
 import org.docx4j.wml.Tbl;
 import org.docx4j.wml.Tc;
 import org.docx4j.wml.Tr;
+import org.jsoup.Jsoup;
 import org.jsoup.nodes.Node;
 import org.junit.jupiter.api.Test;
 
@@ -44,13 +46,17 @@ class ConversionOutputTest {
     }
 
     @Test
-    void runUtilsUsesTheScopedOutputAndRestoresThePreviousParagraph() throws Exception {
+    void runUtilsAndTableHandlerUseTheSameScopedOutputAndRestoreThePreviousParagraph() throws Exception {
         var target = converter.convert("prefix");
         var original = RunUtils.getCurrentParagraph(target);
         try (var output = ConversionOutput.isolated(target)) {
+            assertSame(output, target.getUserData(RunUtils.class.getName() + ".output"));
             var current = RunUtils.getCurrentParagraph(target);
             assertNotSame(original, current);
             assertSame(current, output.lastParagraph());
+            var node = Jsoup.parse("<table><tr><td>cell</td></tr></table>").selectFirst("table");
+            new TableHandler().addConverter(converter).handleTag(node, target);
+            assertEquals("cell", TextUtils.getText(assertInstanceOf(Tbl.class, output.getContent().get(1))));
         }
         assertSame(original, RunUtils.getCurrentParagraph(target));
     }

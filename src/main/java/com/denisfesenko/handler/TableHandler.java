@@ -9,6 +9,7 @@ import com.denisfesenko.util.RunUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.model.table.TblFactory;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
+import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
@@ -131,12 +132,17 @@ public class TableHandler implements TagHandler {
                     .filter(tr -> tr.closest("table") == docTable).collect(java.util.stream.Collectors.toList())));
             int maxCols = getMaxColumns(cellMatrix);
             if (maxCols == 0) return;
+            // A direct handleTag call bypasses the converter's reentry check.
+            // Validate before a nested cell or the destination can reload the saved body.
+            Object output = wordMLPackage.getUserData(OUTPUT_KEY);
+            if (output instanceof MainDocumentPart && !((MainDocumentPart) output).isUnmarshalled()) {
+                throw new IllegalStateException("A handler cleared the document root");
+            }
             int cellWidthTwips = wordMLPackage.getDocumentModel().getSections().get(0).getPageDimensions().getWritableWidthTwips() / maxCols;
             Tbl table = createTableWithSettings(cellMatrix, maxCols, cellWidthTwips, docTable, wordMLPackage, converter);
             if ("none".equalsIgnoreCase(ConverterUtils.getStyleProperty(docTable.attr(Constants.STYLE), "border"))) {
                 ConverterUtils.setBorderlessStyle(table);
             }
-            Object output = wordMLPackage.getUserData(OUTPUT_KEY);
             ContentAccessor destination = output instanceof ContentAccessor
                     ? (ContentAccessor) output : wordMLPackage.getMainDocumentPart();
             destination.getContent().add(table);
@@ -376,7 +382,9 @@ public class TableHandler implements TagHandler {
         var model = target.getDocumentModel();
         var sections = model.getSections();
         var last = body.getSectPr();
-        var first = sections.isEmpty() ? last : sections.get(0).getSectPr();
+        // A lone section can be in a paragraph if the body has no section of its own.
+        var first = sections.isEmpty() || (sections.size() == 1 && last != null)
+                ? last : sections.get(0).getSectPr();
         var saved = new ArrayList<>(content);
         var previous = target.getUserData(OUTPUT_KEY);
         // Route RunUtils writes from the override to the cleared main part, even

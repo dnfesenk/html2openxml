@@ -93,7 +93,11 @@ public class HtmlToOpenXMLConverter {
                 throw new IllegalArgumentException("Tag " + TableHandler.INHERITED_STYLE_TAG + " is reserved for inherited cell styles");
             }
             tagHandlerMap.putAll(customTagHandlerMap);
-            customTags.addAll(customTagHandlerMap.keySet());
+            // Configuring image limits leaves the built-in output routing intact.
+            // Subclasses can write directly to the package and still need the handler body.
+            customTagHandlerMap.forEach((tag, handler) -> {
+                if (handler != null && handler.getClass() != ImageHandler.class) customTags.add(tag);
+            });
         }
     }
 

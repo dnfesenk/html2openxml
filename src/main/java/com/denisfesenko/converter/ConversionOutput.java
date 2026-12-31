@@ -7,11 +7,14 @@ import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.Body;
+import org.docx4j.wml.CTBackground;
 import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
 import org.docx4j.wml.Tc;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /** One traversal's block destination. Parts and relationships always belong to the supplied package. */
 final class ConversionOutput implements ContentAccessor, AutoCloseable {
@@ -132,8 +135,11 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         var model = wordPackage.getDocumentModel();
         var sections = model.getSections();
         var original = main.getJaxbElement();
-        // A refresh during the callback should still use the first section for image and table widths.
-        var section = sections.isEmpty() ? original.getBody().getSectPr() : sections.get(0).getSectPr();
+        // The model can still hold the previous section after XPath or a body edit.
+        // A lone paragraph section is authoritative only if the body has none.
+        var last = original.getBody().getSectPr();
+        var section = sections.isEmpty() || (sections.size() == 1 && last != null)
+                ? last : sections.get(0).getSectPr();
         detached.setSectPr(section == null ? null : XmlUtils.deepCopy(section));
 
         var temporary = RunUtils.getObjectFactory().createDocument();
@@ -141,8 +147,10 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         // Preserve document-wide metadata for cell handlers without exposing
         // the original background to in-place edits from a failing callback.
         boolean cell = previous instanceof Tc;
+        var ignorable = original.getIgnorable();
+        var background = cell ? backgroundValues(original.getBackground()) : null;
         if (cell) {
-            temporary.setIgnorable(original.getIgnorable());
+            temporary.setIgnorable(ignorable);
             if (original.getBackground() != null) temporary.setBackground(XmlUtils.deepCopy(original.getBackground()));
         }
         wordPackage.setUserData(KEY, main);
@@ -159,9 +167,11 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
             }
             if (cell) {
                 var current = main.getJaxbElement();
-                original.setIgnorable(current.getIgnorable());
-                original.setBackground(current.getBackground());
-                if (original.getBackground() != null) original.getBackground().setParent(original);
+                if (!Objects.equals(ignorable, current.getIgnorable())) original.setIgnorable(current.getIgnorable());
+                if (!Objects.equals(background, backgroundValues(current.getBackground()))) {
+                    original.setBackground(current.getBackground());
+                    if (original.getBackground() != null) original.getBackground().setParent(original);
+                }
             }
         } finally {
             wordPackage.setUserData(KEY, this);
@@ -174,6 +184,15 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
             // if the handler rebuilt the model against the temporary body.
             if (model.getSections() != sections) model.refresh();
         }
+    }
+
+    // CTBackground uses identity equality. Compare the nullable color attributes by value
+    // so an unchanged copy doesn't detach a caller's background or overwrite direct edits.
+    // Copied picture elements without value equality are treated as changed.
+    private static List<?> backgroundValues(CTBackground background) {
+        if (background == null) return null;
+        return Arrays.asList(background.getColor(), background.getThemeColor(), background.getThemeTint(),
+                background.getThemeShade(), background.getAnyAndAny());
     }
 
     private void checkHandlerDocument(MainDocumentPart main) {
