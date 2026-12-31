@@ -158,8 +158,9 @@ raises `IllegalArgumentException` even for empty input.
 The converter sizes table columns from the first section's writable width and
 limits embedded images to that width. Without section settings it uses docx4j's
 default page dimensions. If the page size omits the width, it uses the default
-paper width with the section's margins. Neither fallback adds or edits section
-settings. Layout can initialize a new main part's empty document and body.
+paper width with the section's margins. A missing width in a later section
+doesn't change which section controls layout. Neither fallback adds or edits
+section settings. Layout can initialize a new main part's empty document and body.
 
 Insert the blocks only in the **main document part of the same package**. The converter
 adds styles, numbering, images and link relationships there as needed. The list holds
@@ -434,8 +435,11 @@ Edits to the copy are discarded. Make section changes outside fragment and cell
 handlers. Avoid editing live sections through the shared document model.
 After adding, editing or removing sections, or after an XPath
 query rebuilds the document tree, call `document.getDocumentModel().refresh()` before
-the next conversion. Otherwise docx4j can use stale settings for cell handlers,
-table widths and image sizing. If a section contains `w:pgSz` without `w:w`,
+the next conversion. This includes adding a section break to a paragraph after
+docx4j cached an empty section list. Without a refresh, cell handlers, tables
+and images can still use the default page dimensions.
+
+If a section contains `w:pgSz` without `w:w`,
 docx4j can fail to build or refresh its model directly. Supply the missing width
 before using that model. The converter's width fallback leaves the XML unchanged.
 

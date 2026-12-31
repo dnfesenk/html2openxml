@@ -287,6 +287,25 @@ class ConversionOutputTest {
         checkLayout(converter, target, png, 6000);
     }
 
+    @Test
+    void refreshPicksUpAParagraphSectionAfterCachingAnEmptySectionList() throws Exception {
+        var target = converter.convert("original");
+        var body = target.getMainDocumentPart().getJaxbElement().getBody();
+        var section = body.getSectPr();
+        body.setSectPr(null);
+        var model = target.getDocumentModel();
+        assertTrue(model.getSections().isEmpty());
+
+        section.getPgSz().setW(BigInteger.valueOf(6000));
+        section.getPgMar().setLeft(BigInteger.ZERO);
+        section.getPgMar().setRight(BigInteger.ZERO);
+        var properties = RunUtils.getObjectFactory().createPPr();
+        properties.setSectPr(section);
+        RunUtils.getCurrentParagraph(target).setPPr(properties);
+        model.refresh();
+        checkLayout(converter, target, smallPng(), 6000);
+    }
+
     private static String tableAndImage(byte[] png) {
         return "<table><tr><td>cell</td></tr></table><img width='5000' src='data:image/png;base64,"
                 + Base64.getEncoder().encodeToString(png) + "'>";

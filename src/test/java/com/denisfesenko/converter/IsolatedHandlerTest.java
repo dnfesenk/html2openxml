@@ -333,13 +333,71 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void missingLastWidthKeepsTheFirstSectionAcrossSubclassCellsAndAppends() throws Exception {
+        var target = twoSections();
+        var main = target.getMainDocumentPart();
+        var body = main.getJaxbElement().getBody();
+        var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+        var last = body.getSectPr();
+        last.getPgSz().setW(null);
+        var xml = XmlUtils.marshaltoString(body);
+        var custom = new HtmlToOpenXMLConverter() { };
+        String table = "<table><tr><td>cell</td></tr></table>";
+
+        var blocks = custom.convertFragment(table + table, target);
+        assertEquals(2, blocks.size());
+        assertSame(body, main.getJaxbElement().getBody());
+        assertEquals(xml, XmlUtils.marshaltoString(body));
+        converter.convert(table, target);
+        for (var block : List.of(blocks.get(0), blocks.get(1), main.getContent().get(1))) {
+            var grid = assertInstanceOf(Tbl.class, block).getTblGrid();
+            assertEquals(BigInteger.valueOf(4000), grid.getGridCol().get(0).getW());
+        }
+        var sections = target.getDocumentModel().getSections();
+        assertEquals(2, sections.size());
+        assertSame(first, sections.get(0).getSectPr());
+        assertSame(last, sections.get(1).getSectPr());
+        assertNull(last.getPgSz().getW());
+    }
+
+    @Test
+    void failedHandlerRefreshRestoresBothSectionsWhenTheLastWidthIsMissing() throws Exception {
+        var target = twoSections();
+        var body = target.getMainDocumentPart().getJaxbElement().getBody();
+        var last = body.getSectPr();
+        last.getPgSz().setW(null);
+        var failure = new IllegalStateException("handler failed");
+        var custom = withMarker(pkg -> {
+            pkg.getDocumentModel().refresh();
+            assertEquals(1, pkg.getDocumentModel().getSections().size());
+            throw failure;
+        });
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> custom.convertFragment("<marker></marker>", target)));
+        var sections = target.getDocumentModel().getSections();
+        assertEquals(2, sections.size());
+        assertSame(last, sections.get(1).getSectPr());
+        assertNull(last.getPgSz().getW());
+        var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+        assertSame(first, sections.get(0).getSectPr());
+        width(first, 6000);
+        var blocks = converter.convertFragment(oversizedImage(), target);
+        assertEquals(6000 * 635L, imageWidth(blocks.get(0)));
+    }
+
+    private static String oversizedImage() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
+        return "<img width='5000' src='data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "'>";
+    }
+
+    @Test
     void configuredImageUsesFirstSectionAndLeavesLiveDimensionsForLaterAppends() throws Exception {
         var target = twoSections();
         var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
-        var bytes = new ByteArrayOutputStream();
-        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
-        var image = "<img width='5000' src='data:image/png;base64,"
-                + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "'>";
+        var image = oversizedImage();
         var custom = new HtmlToOpenXMLConverter(Map.of("img", new ImageHandler()));
         var blocks = custom.renderBlocks(image, target);
         assertEquals(4000 * 635L, imageWidth(blocks.get(0)));
