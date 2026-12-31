@@ -2,7 +2,8 @@
 
 - `readme_smoke.py` compiles the usage example from the project README, checks
   Java 11 bytecode compatibility and reads the generated DOCX. Run it after
-  building the JAR and `target/runtime-classpath.txt` as in the CI workflow.
+  building the JAR and `runtime-classpath.txt` in the Maven build directory
+  as described in the [local checks](../CONTRIBUTING.md#local-checks).
 - `table_benchmark.sh` runs the table conversion benchmark described below.
 - `bash scripts/table_benchmark_smoke.sh` checks the wrapper, statistics and
   conversion results. It requires `mvn` on `PATH` and Git tags `v1.0.0` and

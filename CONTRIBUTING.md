@@ -32,7 +32,7 @@ including legacy `1.8` output, but continues with a warning if it cannot recogni
 python3 -B -m unittest discover -s scripts &&
 JAVA_HOME=/path/to/jdk-17 mvn --batch-mode --no-transfer-progress clean verify \
   org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath \
-  -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt &&
+  -DincludeScope=runtime '-Dmdep.outputFile=${project.build.directory}/runtime-classpath.txt' &&
   EXPECTED_JAVA=11 JAVA_HOME=/path/to/jdk-11 python3 scripts/readme_smoke.py
 ```
 
@@ -48,7 +48,7 @@ try {
     py -3 -B -m unittest discover -s scripts
     if ($LASTEXITCODE -ne 0) { throw "Python tests failed" }
     $env:JAVA_HOME = 'C:\Java\jdk-17'
-    mvn clean verify org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath '-DincludeScope=runtime' '-Dmdep.outputFile=target/runtime-classpath.txt'
+    mvn clean verify org.apache.maven.plugins:maven-dependency-plugin:3.7.0:build-classpath '-DincludeScope=runtime' '-Dmdep.outputFile=${project.build.directory}/runtime-classpath.txt'
     if ($LASTEXITCODE -ne 0) { throw "Maven verification failed" }
     $env:JAVA_HOME = 'C:\Java\jdk-11'
     $env:EXPECTED_JAVA = '11'
@@ -65,10 +65,16 @@ try {
 - The check compares the installation examples with the POM and changelog using the
   [README example conventions](#readme-example-conventions).
 - It checks bytecode in the library JAR and its runtime dependency JARs for major version
-  55 (Java 11) or lower. It skips module descriptors and overrides for Java versions above 11.
+  55 (Java 11) or lower. It checks the library's module descriptor and skips dependency
+  module descriptors. Multi-release overrides above Java 11 are skipped.
 - It compiles the first [Usage example](README.md#usage) with `javac --release 11`, runs
-  it in headless mode, and confirms that the only content in the document body is one
-  paragraph reading `Hello, world!`.
+  it in headless mode, and checks the DOCX relationships and their internal targets.
+  Every part must have a content type. XML parts must be well-formed and omit DOCTYPE
+  declarations. The checker compares the content type and XML root of supporting
+  parts such as styles and settings with their relationship types.
+  The body must contain one plain paragraph reading `Hello, world!`
+  and may end with page layout properties. If a text node starts or ends with a space,
+  use `xml:space="preserve"`.
 
 ## Continuous integration
 
@@ -88,7 +94,13 @@ For local checks, supply `RELEASE_TAG` and `RELEASE_TAG_DATE` together or leave 
 | Java 25 | JDK 25 | Full suite | Skipped |
 
 CI compiles the example with `javac`. It does not exercise the Maven or Gradle launch commands.
-If DOCX validation fails, check the job's test reports artifact for `failed-readme-output.docx`.
+If execution or DOCX validation fails after the example creates a file, look for
+`failed-readme-output.docx` in the job's test reports artifact. Each smoke run clears
+the default `target/` copy before reading the POM and the configured copy once its
+location is known. Run `python3 scripts/readme_smoke.py --build-directory` to print
+that location without deleting the file. Use a literal build directory or a path
+starting with `${project.basedir}/` or `${basedir}/`. Avoid artifact glob characters
+(`*`, `?`, `[`) in the path.
 
 ## README example conventions
 
@@ -99,7 +111,9 @@ under Usage in the default package with a public class named `Main`.
 Installation must contain exactly three fenced examples.
 
 - The `xml` block must contain a single `dependency` with only `groupId`, `artifactId`, and
-  `version` children. Omit XML attributes.
+  `version` children. Use literal coordinates and omit attributes, XML declarations,
+  processing instructions, DOCTYPE declarations and entity references. XML comments
+  are allowed. Use ordinary spaces or tabs for indentation and avoid nonbreaking spaces.
 - Both Gradle examples must contain only `repositories { mavenCentral() }` followed by
   `dependencies { ... }`. Keep the exact declaration and quotes for each DSL.
   - In `groovy`, use `implementation 'group:artifact:version'`.
@@ -107,7 +121,10 @@ Installation must contain exactly three fenced examples.
 
 All three examples must use the POM's `groupId` and `artifactId`. List changelog versions
 once each in descending numeric order as `## X.Y.Z — YYYY-MM-DD` using the UTC tag date.
-Use `Unreleased` instead of a date for pending changes. Omit leading zeros and future dates.
+For pending changes, put a single `## Unreleased` heading before all dated releases.
+Use this form on maintenance branches where a higher version has already shipped.
+A versioned heading like `## 2.4.0 — Unreleased` also works if it preserves descending
+order and precedes every dated release. Omit leading zeros and future dates.
 
 The README must use the highest dated version in the POM's `X.Y` series. The POM version
 must match it or be a newer `X.Y.Z-SNAPSHOT`. For a new series, the snapshot must follow
