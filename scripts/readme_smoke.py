@@ -47,7 +47,8 @@ def markdown_blocks(text, *, other_headings=False):
     """Yield visible headings and fenced examples, preserving comments inside code."""
     fence = None
     comment = False
-    source = text.splitlines()
+    # splitlines() would turn invalid characters inside snippets into newlines.
+    source = re.split(r"\r\n|\r|\n", text)
     for index, line in enumerate(source):
         if fence:
             closing = line.strip()
@@ -78,7 +79,8 @@ def markdown_blocks(text, *, other_headings=False):
         heading = re.match(r"^ {0,3}(#{1,6})\s+(.+)", line.rstrip())
         if heading and (other_headings or len(heading[1]) <= 2):
             yield "heading", heading[1], re.sub(r"\s+#+$", "", heading[2])
-        elif other_headings and index + 1 < len(source) and re.fullmatch(r" {0,3}(?:=+|-+)\s*", source[index + 1]):
+        elif (other_headings and re.match(r"^ {0,3}\S", line) and index + 1 < len(source)
+              and re.fullmatch(r" {0,3}(?:=+|-+)\s*", source[index + 1])):
             yield "heading", "setext", line.strip()
     if fence:
         raise RuntimeError("Unclosed code fence")
@@ -215,7 +217,7 @@ def check_installation(readme, changelog, group, artifact, version, release_tag=
         block = re.sub(r"/\*.*?\*/|//[^\n]*", "", examples[language], flags=re.DOTALL)
         pattern = (r"\s*repositories\s*\{\s*mavenCentral\(\)\s*\}\s*"
                    r"dependencies\s*\{\s*" + re.escape(declaration) + r"\s*\}\s*")
-        if not re.fullmatch(pattern, block):
+        if not re.fullmatch(pattern, block, flags=re.ASCII):
             raise RuntimeError(f"Expected only Maven Central and {declaration} in {language}")
 
 
@@ -278,7 +280,7 @@ def docx_part(archive, name, root_tag=None):
 
 
 def check_internal_target(name, target, rel_type, parts):
-    if target.startswith("//"):
+    if "//" in target or target.endswith("/") or target.startswith("/../"):
         raise RuntimeError(f"Invalid internal relationship target in {name}: {target}")
     # word/_rels/document.xml.rels resolves paths relative to word/document.xml.
     base = posixpath.dirname(posixpath.dirname(name))
@@ -317,6 +319,8 @@ def check_relationships(archive, parts):
                 raise RuntimeError(f"Missing relationship target in {name}")
             if mode == "Internal":
                 check_internal_target(name, target, rel_type, parts)
+            elif rel_type in RELATED_PARTS:
+                raise RuntimeError(f"External relationship for DOCX supporting part in {name}: {rel_type}")
             if name == "_rels/.rels" and rel_type == OFFICE_DOCUMENT:
                 main.append(rel)
     if (len(main) != 1 or main[0].get("TargetMode", "Internal") != "Internal"
@@ -329,18 +333,22 @@ def check_content_types(archive, parts):
     types = docx_part(archive, "[Content_Types].xml", CONTENT_TYPES + "Types")
     defaults = {}
     overrides = {}
-    for node in types.findall(CONTENT_TYPES + "Default"):
-        extension = node.get("Extension", "").strip().lower()
-        if not extension or extension in defaults:
-            raise RuntimeError(f"Missing or duplicate content type extension: {extension!r}")
-        defaults[extension] = node.get("ContentType", "").strip()
-    for node in types.findall(CONTENT_TYPES + "Override"):
-        path = node.get("PartName", "")
-        if not path.startswith("/") or path[1:] not in parts:
-            raise RuntimeError(f"DOCX content type override names a missing part: {path}")
-        if path in overrides:
-            raise RuntimeError(f"Duplicate DOCX content type override for {path}")
-        overrides[path] = node.get("ContentType", "").strip()
+    for node in types:
+        content_type = node.get("ContentType", "").strip()
+        if node.tag == CONTENT_TYPES + "Default":
+            extension = node.get("Extension", "").strip().lower()
+            if not extension or extension in defaults:
+                raise RuntimeError(f"Missing or duplicate content type extension: {extension!r}")
+            defaults[extension] = content_type
+        elif node.tag == CONTENT_TYPES + "Override":
+            path = node.get("PartName", "")
+            if not path.startswith("/") or path[1:] not in parts:
+                raise RuntimeError(f"DOCX content type override names a missing part: {path}")
+            if path in overrides:
+                raise RuntimeError(f"Duplicate DOCX content type override for {path}")
+            overrides[path] = content_type
+        else:
+            raise RuntimeError(f"Unexpected element in DOCX content types: {node.tag}")
 
     if defaults.get("rels") != RELS_TYPE:
         raise RuntimeError("Expected one default .rels content type in [Content_Types].xml")

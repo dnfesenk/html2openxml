@@ -154,10 +154,21 @@ class InstallationTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Invalid README Maven dependency XML"):
             self.check(README.replace("<version>", "<!-- invalid -- comment --><version>"))
 
-    def test_maven_nonbreaking_spaces_are_not_xml_whitespace(self):
-        for tag in ("<dependency>", "<groupId>", "</artifactId>", "<version>", "</dependency>"):
-            with self.subTest(tag=tag), self.assertRaisesRegex(RuntimeError, "Maven"):
-                self.check(README.replace(tag, "\u00a0" + tag))
+    def test_maven_rejects_non_xml_whitespace(self):
+        for char in ("\u00a0", "\u2028", "\u2029", "\u0085", "\f"):
+            for tag in ("<dependency>", "<groupId>", "</artifactId>", "<version>", "</dependency>"):
+                with self.subTest(char=char, tag=tag), self.assertRaisesRegex(RuntimeError, "Maven"):
+                    self.check(README.replace(tag, char + tag))
+
+    def test_readme_line_endings(self):
+        for end in ("\r\n", "\r", "\n"):
+            with self.subTest(end=end):
+                self.check(README.replace("\n", end))
+
+    def test_gradle_rejects_nonbreaking_space_indentation(self):
+        for language, start in (("groovy", "implementation '"), ("kotlin", "implementation(")):
+            with self.subTest(language=language), self.assertRaisesRegex(RuntimeError, language):
+                self.check(README.replace(start, "\u00a0" + start))
 
     def test_xml_attributes(self):
         for name in ("dependency", "version"):
@@ -253,13 +264,28 @@ DOCX = {
 }
 
 
+STYLES = ("word/styles.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+          '<styles xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
+
+
+def docx_with_part(name, relationship, media_type, xml):
+    override = f'<Override PartName="/{name}" ContentType="{media_type}"/>'
+    types = DOCX["[Content_Types].xml"].replace("</Types>", override + "</Types>")
+    parts = {**DOCX, "[Content_Types].xml": types, name: xml}
+    if name.startswith("word/"):
+        target = name.partition("/")[2]
+        parts["word/_rels/document.xml.rels"] = (
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            f'<Relationship Id="rId1" Target="{target}" Type="{relationship}"/></Relationships>')
+    else:
+        rel = f'<Relationship Id="rId2" Target="{name}" Type="{relationship}"/>'
+        parts["_rels/.rels"] = DOCX["_rels/.rels"].replace("</Relationships>", rel + "</Relationships>")
+    return parts
+
+
 def docx_with_styles():
-    types = DOCX["[Content_Types].xml"].replace(
-        "</Types>", '<Override PartName="/word/styles.xml" '
-        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')
-    rels = DOCX["_rels/.rels"].replace("word/document.xml", "styles.xml").replace('/officeDocument"', '/styles"')
-    return {**DOCX, "[Content_Types].xml": types, "word/_rels/document.xml.rels": rels,
-            "word/styles.xml": '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'}
+    return docx_with_part(*STYLES)
 
 
 class DocxTest(unittest.TestCase):
@@ -340,6 +366,7 @@ class DocxTest(unittest.TestCase):
 
     def test_invalid_content_type_registrations(self):
         for extra, error in (
+            ("<Unknown/>", "Unexpected element in DOCX content types"),
             ('<Default Extension=" " ContentType="application/xml"/>', "content type extension"),
             ('<Override PartName="/word/missing.xml" ContentType="application/xml"/>', "missing.xml"),
             ('<Override PartName="word/document.xml" ContentType="application/xml"/>', "missing part"),
@@ -359,13 +386,34 @@ class DocxTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Cannot read DOCX part word/styles.xml"):
             check_docx(archive({**DOCX, "[Content_Types].xml": types, "word/styles.xml": "junk"}))
 
-    def test_styles_relationship_requires_matching_type_and_root(self):
-        parts = docx_with_styles()
-        types = parts["[Content_Types].xml"].replace("styles+xml", "numbering+xml")
-        with self.assertRaisesRegex(RuntimeError, "content type.*word/styles.xml"):
-            check_docx(archive({**parts, "[Content_Types].xml": types}))
-        with self.assertRaisesRegex(RuntimeError, "root element.*word/styles.xml"):
-            check_docx(archive({**parts, "word/styles.xml": "<foo/>"}))
+    def test_supporting_relationships_require_matching_type_and_root(self):
+        # Keep the expected relationship URIs independent of the checker's table.
+        for name, relationship, media_type, xml in (
+            STYLES,
+            ("word/settings.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings",
+             "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+             '<settings xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'),
+            ("word/numbering.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering",
+             "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
+             '<numbering xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'),
+            ("word/theme/theme1.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme",
+             "application/vnd.openxmlformats-officedocument.theme+xml",
+             '<theme xmlns="http://schemas.openxmlformats.org/drawingml/2006/main"/>'),
+            ("docProps/app.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties",
+             "application/vnd.openxmlformats-officedocument.extended-properties+xml",
+             '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"/>'),
+            ("docProps/core.xml", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
+             "application/vnd.openxmlformats-package.core-properties+xml",
+             '<coreProperties xmlns="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>'),
+        ):
+            with self.subTest(name=name):
+                parts = docx_with_part(name, relationship, media_type, xml)
+                check_docx(archive(parts))
+                types = parts["[Content_Types].xml"].replace(media_type, "application/xml")
+                with self.assertRaisesRegex(RuntimeError, "content type.*" + name):
+                    check_docx(archive({**parts, "[Content_Types].xml": types}))
+                with self.assertRaisesRegex(RuntimeError, "root element.*" + name):
+                    check_docx(archive({**parts, name: "<wrong/>"}))
 
     def test_docx_doctype(self):
         parts = docx_with_styles()
@@ -420,7 +468,8 @@ class DocxTest(unittest.TestCase):
                                (rels.replace("Type=", "Other="), "Invalid DOCX relationship"),
                                (rels.replace("styles.xml", " "), "Missing relationship target"),
                                (rels.replace("styles.xml", "missing.xml"), "missing.xml"),
-                               (rels.replace("styles.xml", "//word/styles.xml"), "Invalid internal.*target"),
+                               (rels.replace("<Relationship ", '<Relationship TargetMode="External" '),
+                                "External relationship"),
                                (rels.replace("rId1", " "), "relationship Id"),
                                (rels.replace('Target="styles.xml"', 'TargetMode="Bad" Target="styles.xml"'),
                                 "TargetMode")):
@@ -430,6 +479,13 @@ class DocxTest(unittest.TestCase):
         root.append(root[0])
         with self.assertRaisesRegex(RuntimeError, "relationship Id"):
             check_docx(archive({**parts, name: ET.tostring(root)}))
+
+    def test_invalid_internal_targets_before_normalization(self):
+        parts = docx_with_styles()
+        name = "word/_rels/document.xml.rels"
+        for target in ("//word/styles.xml", "styles.xml/", "/word//styles.xml", "/../word/styles.xml"):
+            with self.subTest(target=target), self.assertRaisesRegex(RuntimeError, "Invalid internal.*target"):
+                check_docx(archive({**parts, name: parts[name].replace("styles.xml", target)}))
 
     def test_duplicate_registrations(self):
         for part, index, error in (("[Content_Types].xml", 0, "duplicate content type extension.*rels"),
@@ -714,6 +770,14 @@ class RuntimeJarsTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_indented_code_before_rule_is_not_a_changelog_heading(self):
+        for text in ("Unreleased", "2.9.0 — 2026-01-01"):
+            with self.subTest(text=text):
+                log = CHANGELOG + f"\n    {text}\n---\n"
+                self.assertEqual("2.10.0", release_version(log, "2.10.0"))
+                with self.assertRaisesRegex(RuntimeError, "##"):
+                    release_version(CHANGELOG + f"\n   {text}\n---\n", "2.10.0")
+
     def test_maintenance_unreleased_heading(self):
         newest = "## 3.0.0 — 2025-02-01\n"
         previous = "## 2.3.1 — 2025-01-01"
