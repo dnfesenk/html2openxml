@@ -34,15 +34,15 @@ public final class SectionLayout {
         enclosingCallback = target.getUserData(CALLBACK_KEY);
         model = withDefaultWidths(target::getDocumentModel);
         sections = model.getSections();
-        var last = target.getMainDocumentPart().getJaxbElement().getBody().getSectPr();
         if (enclosingCallback instanceof SectionLayout) {
-            // The temporary body carries the first section. Its paragraphs and
-            // even a model refreshed here can contain fragment section breaks.
-            first = last != null ? last : ((SectionLayout) enclosingCallback).first;
+            // Use the original section throughout the callback. Ignore edits to
+            // its temporary copy and section breaks in the fragment or cell.
+            first = ((SectionLayout) enclosingCallback).first;
             return;
         }
         // A failed refresh can leave just the first paragraph section or no
         // sections at all. A body section may also have been added since then.
+        var last = target.getMainDocumentPart().getJaxbElement().getBody().getSectPr();
         var cached = sections.isEmpty() ? null : sections.get(0).getSectPr();
         first = sections.size() < 2 && last != null && last != cached
                 ? orderedSections().get(0) : cached;

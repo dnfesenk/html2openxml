@@ -343,6 +343,49 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void editsToTheSectionCopyDoNotChangeTablesInTheSameCallback() throws Exception {
+        String table = "<table><tr><td>cell</td></tr></table>";
+        var marker = handler(pkg -> {
+            width(pkg.getMainDocumentPart().getJaxbElement().getBody().getSectPr(), 3000);
+            converter.convert(table, pkg);
+        });
+        var handlers = Map.of("marker", marker);
+        for (boolean subclass : List.of(false, true)) {
+            var custom = subclass ? new HtmlToOpenXMLConverter(handlers) { } : new HtmlToOpenXMLConverter(handlers);
+            var single = converter.convert("original");
+            width(single.getMainDocumentPart().getJaxbElement().getBody().getSectPr(), 4000);
+            for (var target : List.of(single, twoSections())) {
+                var body = target.getMainDocumentPart().getJaxbElement().getBody();
+                var xml = XmlUtils.marshaltoString(body);
+                var blocks = custom.convertFragment("<marker></marker>", target);
+                var fragment = assertInstanceOf(Tbl.class, blocks.get(0));
+                assertEquals(BigInteger.valueOf(4000), fragment.getTblGrid().getGridCol().get(0).getW());
+                assertEquals(xml, XmlUtils.marshaltoString(body));
+
+                custom.convert("<table><tr><td><marker></marker></td></tr></table>", target);
+                var outer = assertInstanceOf(Tbl.class, body.getContent().get(1));
+                var cell = (Tc) ((Tr) outer.getContent().get(0)).getContent().get(0);
+                var inner = assertInstanceOf(Tbl.class, cell.getContent().get(0));
+                // Only an ordinary subclass append to a single section exposes the live settings.
+                int expected = subclass && target == single ? 3000 : 4000;
+                assertEquals(BigInteger.valueOf(expected), inner.getTblGrid().getGridCol().get(0).getW());
+            }
+        }
+    }
+
+    @Test
+    void clearingTheCopiedPageWidthDoesNotResizeAnImageInTheSameCallback() throws Exception {
+        var target = twoSections();
+        var image = oversizedImage();
+        var custom = withMarker(pkg -> {
+            pkg.getMainDocumentPart().getJaxbElement().getBody().getSectPr().getPgSz().setW(null);
+            converter.convert(image, pkg);
+        });
+        var blocks = custom.convertFragment("<marker></marker>", target);
+        assertEquals(4000 * 635L, imageWidth(blocks.get(0)));
+    }
+
+    @Test
     void sectionBreakInsideAFragmentDoesNotChangeLaterTables() throws Exception {
         var marker = handler(IsolatedHandlerTest::addSectionBreak);
         var subclass = new HtmlToOpenXMLConverter(Map.of("marker", marker)) { };

@@ -431,10 +431,10 @@ awaiting insertion. Use the package from one thread at a time.
   successfully. If you replace the document root, carry over these properties to keep them.
 
 For layout, the temporary body gets a copy of the **first section's** settings.
-Section breaks in the fragment or cell do not change the width used for later
-tables and images during conversion. Edits to the copy are discarded. Change
-the target's sections outside handlers and avoid editing live sections through
-the shared document model.
+Tables and images use the original section's width even within a handler that
+edits the copy or adds a section break to the fragment or cell. Edits to the
+copy are discarded. Change the target's sections outside handlers and avoid
+editing live sections through the shared document model.
 If you fill in a missing width on the existing first section, the converter uses
 it on the next call without a refresh. For other section changes, or after an XPath
 query rebuilds the document tree, call `document.getDocumentModel().refresh()` before
