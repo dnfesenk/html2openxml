@@ -12,8 +12,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-from readme_smoke import (build_directory, check_bytecode, check_docx, check_installation,
-                          check_java, expected_java, fenced_blocks, main, release_version,
+from readme_smoke import (build_directory, check_bytecode, check_docx, check_fragment_docx, check_installation,
+                          check_java, expected_java, fenced_blocks, fragment_source, main, release_version,
                           runtime_jars, usage_source)
 
 
@@ -49,7 +49,9 @@ dependencies {
 def smoke_project(build=""):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
-        (root / "README.md").write_text(README + "```java\npublic class Main {}\n```\n", encoding="utf-8")
+        (root / "README.md").write_text(
+            README + "```java\npublic class Main {}\n```\n"
+            "## Inserting HTML fragments\n```java\nvar example = 1;\n```\n", encoding="utf-8")
         (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
         (root / "pom.xml").write_text(
             "<project><groupId>example</groupId><artifactId>lib</artifactId>"
@@ -292,6 +294,23 @@ def docx_with_styles():
 
 
 class DocxTest(unittest.TestCase):
+    def test_fragment_insertion_checks_order_count_and_heading(self):
+        heading = '<w:pPr><w:pStyle w:val="Heading2"/></w:pPr>'
+        paragraphs = "".join(PARAGRAPH.replace("Hello, world!", text)
+                             for text in ("Before", "Details", "In the middle", "After"))
+        paragraphs = paragraphs.replace("<w:r><w:t>Details", heading + "<w:r><w:t>Details")
+
+        def check(content):
+            xml = DOCX["word/document.xml"].replace(PARAGRAPH, content)
+            check_fragment_docx(archive({**DOCX, "word/document.xml": xml}))
+
+        check(paragraphs)
+        check(paragraphs + "<w:sectPr/>")
+        for invalid in (paragraphs.replace("Details", "After"), paragraphs + PARAGRAPH,
+                        paragraphs.replace("Heading2", "Heading1"), paragraphs.replace(heading, "")):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                check(invalid)
+
     def check_change(self, part, original, replacement):
         self.assertIn(original, DOCX[part])
         check_docx(archive({**DOCX, part: DOCX[part].replace(original, replacement)}))
@@ -909,6 +928,17 @@ class ReleaseTest(unittest.TestCase):
 
 
 class UsageTest(unittest.TestCase):
+    def test_fragment_snippet_uses_imports_from_usage(self):
+        usage = "import java.io.File;\npublic class Main {}"
+        section = "## Inserting HTML fragments\n"
+        snippet = 'var output = new File("with-fragment.docx");'
+        source = fragment_source(section + "```java\n" + snippet + "\n```", usage)
+        self.assertIn("import java.io.File;", source)
+        self.assertIn(snippet, source)
+        self.assertNotIn("class Main", source)
+        with self.assertRaisesRegex(RuntimeError, "fragment Java example"):
+            fragment_source(section, usage)
+
     def test_comments_and_closing_hashes(self):
         readme = "Literal `<!--`\n<!--\n## Hidden\n-->## Usage ##\n```java\npublic class Main {}\n```"
         self.assertEqual("public class Main {}\n", usage_source(readme))
@@ -984,9 +1014,10 @@ class JavaVersionTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "java -version failed.*exit 1.*JVM startup failed"):
             check_java("java", "11")
 
+    @patch("readme_smoke.check_fragment_docx")
     @patch("readme_smoke.check_docx")
     @patch("readme_smoke.subprocess.run")
-    def test_pass_line_and_both_version_checks(self, run, docx):
+    def test_pass_line_and_both_version_checks(self, run, docx, fragment_docx):
         with smoke_project() as root:
             target = root / "target"
             target.mkdir()
@@ -999,8 +1030,9 @@ class JavaVersionTest(unittest.TestCase):
             for env, unchecked in (({}, True), ({"EXPECTED_JAVA": " "}, True), ({"EXPECTED_JAVA": " 11 "}, False)):
                 run.reset_mock()
                 docx.reset_mock()
+                fragment_docx.reset_mock()
                 run.side_effect = [subprocess.CompletedProcess([], 0, 'openjdk version "11"'),
-                                   subprocess.CompletedProcess([], 0, "javac 11"), None, None]
+                                   subprocess.CompletedProcess([], 0, "javac 11"), None, None, None]
                 with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
                     diagnostic.touch()
                     with patch("sys.stderr", StringIO()) as warnings:
@@ -1008,10 +1040,14 @@ class JavaVersionTest(unittest.TestCase):
                     self.assertFalse(diagnostic.exists())
                     self.assertEqual(2 if unchecked else 0, warnings.getvalue().count("WARNING"))
                     docx.assert_called_once()
+                    fragment_docx.assert_called_once()
+                    self.assertEqual("with-fragment.docx", fragment_docx.call_args.args[0].name)
                     commands = [call.args[0] for call in run.call_args_list]
                     self.assertEqual([["java", "-version"], ["javac", "-version"]], commands[:2])
-                    compile_cmd, run_cmd = commands[2:]
-                    for command in (compile_cmd, run_cmd):
+                    compile_cmd, run_cmd, fragment_cmd = commands[2:]
+                    self.assertEqual(["Main.java", "FragmentExample.java"], [Path(p).name for p in compile_cmd[-2:]])
+                    self.assertEqual(("Main", "FragmentExample"), (run_cmd[-1], fragment_cmd[-1]))
+                    for command in (compile_cmd, run_cmd, fragment_cmd):
                         classpath = command[command.index("-cp") + 1].split(os.pathsep)
                         self.assertEqual([str(library), str(dependency)], classpath[-2:])
                     summary = self.stdout.getvalue().splitlines()[-1]

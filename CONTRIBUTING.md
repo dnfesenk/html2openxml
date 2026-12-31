@@ -75,6 +75,9 @@ try {
   The body must contain one plain paragraph reading `Hello, world!`
   and may end with page layout properties. If a text node starts or ends with a space,
   use `xml:space="preserve"`.
+- It compiles and runs the [fragment example](README.md#inserting-html-fragments)
+  with the imports from Usage. It checks the DOCX package, the four paragraphs
+  in order and the `Heading2` style on the inserted heading.
 
 ## Continuous integration
 
@@ -93,7 +96,7 @@ For local checks, supply `RELEASE_TAG` and `RELEASE_TAG_DATE` together or leave 
 | Java 17 | JDK 17 | Full suite | Run |
 | Java 25 | JDK 25 | Full suite | Skipped |
 
-CI compiles the example with `javac`. It does not exercise the Maven or Gradle launch commands.
+CI compiles both examples with `javac`. It does not exercise the Maven or Gradle launch commands.
 If execution or DOCX validation fails after the example creates a file, look for
 `failed-readme-output.docx` in the job's test reports artifact. Each smoke run clears
 the default `target/` copy before reading the POM and the configured copy once its
@@ -104,9 +107,12 @@ starting with `${project.basedir}/` or `${basedir}/`. Avoid artifact glob charac
 
 ## README example conventions
 
-Use top-level `## Installation` and `## Usage` headings and fenced code blocks outside lists.
+Use top-level `## Installation`, `## Usage` and `## Inserting HTML fragments` headings
+and fenced code blocks outside lists.
 The checker does not support setext headings or list nesting. Keep the first Java example
 under Usage in the default package with a public class named `Main`.
+The first Java block under Inserting HTML fragments runs inside a method that
+declares `throws Docx4JException` and must write `with-fragment.docx`.
 
 Installation must contain exactly three fenced examples.
 
