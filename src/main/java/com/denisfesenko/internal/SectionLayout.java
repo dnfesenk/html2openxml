@@ -28,11 +28,12 @@ public final class SectionLayout {
         this.target = target;
         model = withDefaultWidths(target::getDocumentModel);
         sections = model.getSections();
-        // The cache may predate a newly added body section. A lone paragraph
-        // section is authoritative only when there is no body section.
+        // A failed refresh can leave just the first paragraph section or no
+        // sections at all. A body section may also have been added since then.
         var last = target.getMainDocumentPart().getJaxbElement().getBody().getSectPr();
-        first = sections.isEmpty() || (sections.size() == 1 && last != null)
-                ? last : sections.get(0).getSectPr();
+        var cached = sections.isEmpty() ? null : sections.get(0).getSectPr();
+        first = sections.size() < 2 && last != null && last != cached
+                ? orderedSections().get(0) : cached;
     }
 
     // docx4j computes all writable widths when building the model. If any are
@@ -45,9 +46,7 @@ public final class SectionLayout {
             var main = target.getMainDocumentPart();
             if (main == null) throw failure;
             var root = main.getJaxbElement();
-            var finder = new SectPrFinder(main);
-            new TraversalUtil(root, finder);
-            var settings = finder.getOrderedSectPrList();
+            var settings = orderedSections();
             if (settings.stream().noneMatch(SectionLayout::missingWidth)) throw failure;
 
             var original = root.getBody();
@@ -63,6 +62,13 @@ public final class SectionLayout {
                 root.setBody(original);
             }
         }
+    }
+
+    private List<SectPr> orderedSections() {
+        var main = target.getMainDocumentPart();
+        var finder = new SectPrFinder(main);
+        new TraversalUtil(main.getJaxbElement(), finder);
+        return finder.getOrderedSectPrList();
     }
 
     // One paragraph per section preserves docx4j's traversal order without

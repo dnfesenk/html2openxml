@@ -10,6 +10,7 @@ import org.docx4j.TextUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.dml.wordprocessingDrawing.Inline;
 import org.docx4j.jaxb.McSourceBindings;
+import org.docx4j.model.structure.PageDimensions;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
@@ -372,6 +373,50 @@ class IsolatedHandlerTest {
         assertSame(first, sections.get(0).getSectPr());
         assertSame(last, sections.get(1).getSectPr());
         assertNull(last.getPgSz().getW());
+    }
+
+    @Test
+    void failedCallerRefreshKeepsTheFirstSectionForLaterTables() throws Exception {
+        String table = "<table><tr><td>cell</td></tr></table>";
+        for (var renderer : List.of(converter, new HtmlToOpenXMLConverter() { })) {
+            var target = twoSections();
+            var body = target.getMainDocumentPart().getJaxbElement().getBody();
+            renderer.convertFragment(table, target);
+            var last = body.getSectPr();
+            last.getPgSz().setW(null);
+            assertThrows(NullPointerException.class, target.getDocumentModel()::refresh);
+
+            var xml = XmlUtils.marshaltoString(body);
+            var block = assertInstanceOf(Tbl.class, renderer.convertFragment(table, target).get(0));
+            assertEquals(BigInteger.valueOf(4000), block.getTblGrid().getGridCol().get(0).getW());
+            assertEquals(xml, XmlUtils.marshaltoString(body));
+
+            width(last, 8000);
+            renderer.convert(table, target);
+            var appended = assertInstanceOf(Tbl.class, body.getContent().get(1));
+            assertEquals(BigInteger.valueOf(4000), appended.getTblGrid().getGridCol().get(0).getW());
+        }
+    }
+
+    @Test
+    void failedCallerRefreshUsesDefaultPaperForAnIncompleteFirstSection() throws Exception {
+        var image = oversizedImage();
+        for (var renderer : List.of(converter, new HtmlToOpenXMLConverter() { })) {
+            var target = twoSections();
+            var model = target.getDocumentModel();
+            var first = RunUtils.getCurrentParagraph(target).getPPr().getSectPr();
+            first.getPgSz().setW(null);
+            assertThrows(NullPointerException.class, model::refresh);
+
+            int expected = new PageDimensions(null, first.getPgMar()).getWritableWidthTwips();
+            var blocks = renderer.convertFragment(image, target);
+            assertEquals(expected * 635L, imageWidth(blocks.get(0)));
+            assertNull(first.getPgSz().getW());
+
+            width(first, 6000);
+            renderer.convert("<p>" + image + "</p>", target);
+            assertEquals(6000 * 635L, imageWidth(RunUtils.getCurrentParagraph(target)));
+        }
     }
 
     @Test

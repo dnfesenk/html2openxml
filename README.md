@@ -441,9 +441,12 @@ docx4j cached an empty section list. Without a refresh, cell handlers, tables
 and images can still use the default page dimensions.
 
 If a section contains `w:pgSz` without `w:w`, docx4j can fail to build or refresh
-its model directly. The converter's fallback leaves the XML unchanged. If you
-read page dimensions directly from docx4j, supply any missing widths and refresh
-the model first. Its cached dimensions can still contain the fallback width.
+its model directly. A failed refresh can leave the cached section list incomplete.
+When the body defines the final section, the converter checks the document for
+the first section if the cache is empty or contains only a different section.
+This search can repeat until a refresh succeeds. The fallback leaves the XML
+unchanged. Supply any missing widths and refresh before reading dimensions
+directly from docx4j, since its cache can still contain the fallback width.
 
 Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
 `convert` unchanged. This lets overrides write directly to the main part. During
