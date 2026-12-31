@@ -737,6 +737,18 @@ class ArtifactTest(unittest.TestCase):
                     with self.assertRaises(error):
                         main()
                     self.assertEqual(output, diagnostic.read_bytes())
+
+            def fail_fragment(command, **kwargs):
+                if command[-1] == "Main":
+                    (Path(kwargs["cwd"]) / "output.docx").write_bytes(archive(DOCX).getvalue())
+                elif command[-1] == "FragmentExample":
+                    (Path(kwargs["cwd"]) / "with-fragment.docx").write_bytes(b"invalid fragment")
+
+            run.side_effect = fail_fragment
+            with self.assertRaises(zipfile.BadZipFile):
+                main()
+            self.assertTrue(diagnostic.is_file())
+            self.assertEqual(b"invalid fragment", diagnostic.read_bytes())
             run.side_effect = None
             with self.assertRaisesRegex(RuntimeError, "did not create"):
                 main()

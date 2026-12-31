@@ -168,6 +168,11 @@ class IsolatedHandlerTest {
         var read = handler(clear.andThen(pkg -> RunUtils.getCurrentParagraph(pkg)));
         var node = Jsoup.parse("<table><tr><td>in</td></tr></table>").selectFirst("table");
         var table = handler(clear.andThen(pkg -> new TableHandler().addConverter(converter).handleTag(node, pkg)));
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
+        var img = Jsoup.parse("<img src='data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "'>").selectFirst("img");
+        var image = handler(clear.andThen(pkg -> new ImageHandler().handleTag(img, pkg)));
         // A registered marker makes traversal inspect the current blocks before RunUtils reads them.
         var append = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {}))) {
             @Override
@@ -178,6 +183,7 @@ class IsolatedHandlerTest {
         };
         for (var custom : List.of(reentrant, new HtmlToOpenXMLConverter(Map.of("marker", read)),
                 new HtmlToOpenXMLConverter(Map.of("marker", read)) { }, append,
+                new HtmlToOpenXMLConverter(Map.of("marker", image)),
                 new HtmlToOpenXMLConverter(Map.of("marker", table)),
                 new HtmlToOpenXMLConverter(Map.of("marker", table)) { })) {
             assertThrows(IllegalStateException.class, () -> custom.convert(
@@ -971,6 +977,8 @@ class IsolatedHandlerTest {
         var handlers = Map.of("marker", handler(pkg -> {
             var temporary = pkg.getMainDocumentPart().getJaxbElement();
             assertNotSame(root, temporary);
+            assertEquals("abc", temporary.getIgnorable());
+            assertEquals(Map.of("abc", "urn:original"), McSourceBindings.of(temporary));
             temporary.getBackground().setColor("445566");
             temporary.setIgnorable("xyz");
             McSourceBindings.set(temporary, Map.of("xyz", "urn:temporary"));

@@ -164,10 +164,13 @@ public class HtmlToOpenXMLConverter {
      * target. Use the blocks only in that same main part. Even on failure,
      * added parts and relationships can remain and images count toward the document limit.
      * Discard the package if rollback is required.
+     * Tables and images use docx4j's default page dimensions when there are no sections.
+     * Layout can initialize a new main part's document and body.
      *
      * <p>Custom handlers must fetch the current body on each call. It contains only
      * the fragment or current cell. Changes to the temporary document background,
      * {@code mc:Ignorable} and its namespace bindings are discarded, including in cells.
+     * Set any required prefixes and bindings on the target document outside the handler.
      * Never write through cached references, edit live sections in the shared document
      * model, clear the root or replace the main part. Discard the
      * package after main part replacement. Allocate IDs such as bookmarks across the whole
@@ -175,9 +178,9 @@ public class HtmlToOpenXMLConverter {
      * querying. Refresh the document model after section changes or an XPath rebuild.
      * Do not use the package concurrently or keep a body iterator across conversion.
      *
-     * <p>Top-level rendering bypasses {@link #convert(String, WordprocessingMLPackage)}.
-     * Table cells still call it. Subclasses that transform input in that overload should
-     * also override this method and account for the additional calls for cell content.
+     * <p>Transform HTML once before calling the converter. Top-level fragment rendering
+     * bypasses {@link #convert(String, WordprocessingMLPackage)}, but each table cell
+     * calls it. Transformations in that override can run repeatedly on nested cells.
      *
      * @param html HTML to convert, possibly empty
      * @param target destination package with a main document part
@@ -185,7 +188,8 @@ public class HtmlToOpenXMLConverter {
      * @throws NullPointerException if either argument is null
      * @throws IllegalArgumentException if the target lacks a main document part, strict
      *         validation fails, image data is invalid or an image or table limit is exceeded
-     * @throws IllegalStateException if a handler replaces the main part or leaves its root cleared
+     * @throws IllegalStateException if a handler replaces the main part or leaves its root cleared,
+     *         an existing image cannot be read for the size check, or embedding an image fails
      */
     public List<Object> convertFragment(String html, WordprocessingMLPackage target) {
         Objects.requireNonNull(html, "html");
@@ -214,7 +218,7 @@ public class HtmlToOpenXMLConverter {
     private void traverseDocument(Document document, ConversionOutput output) {
         WordprocessingMLPackage wordMLPackage = output.wordPackage;
         // TableHandler clears the visible body for subclass cell overrides.
-        // In a fragment, give it the same temporary body as a custom handler.
+        // withHandlerBody supplies a temporary body in fragments and runs directly during appends.
         boolean subclass = getClass() != HtmlToOpenXMLConverter.class;
         List<Node> activeTags = new ArrayList<>();
         ListNumbering listNumbering = new ListNumbering();

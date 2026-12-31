@@ -107,8 +107,7 @@ public class ImageHandler implements TagHandler {
             } else if (height == 0) {
                 height = Math.max(1, Math.round((double) width * size[1] / size[0]));
             }
-            long pageWidth = wordMLPackage.getDocumentModel().getSections().get(0)
-                    .getPageDimensions().getWritableWidthTwips() * 635L;
+            long pageWidth = HandlerContext.writableWidthTwips(wordMLPackage) * 635L;
             if (width > pageWidth) {
                 height = Math.max(1, Math.round((double) height * pageWidth / width));
                 width = pageWidth;

@@ -6,6 +6,7 @@ import com.denisfesenko.util.RunUtils;
 import org.docx4j.TextUtils;
 import org.docx4j.XmlUtils;
 import org.docx4j.dml.wordprocessingDrawing.Inline;
+import org.docx4j.model.structure.PageDimensions;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.BinaryPartAbstractImage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
@@ -230,6 +231,63 @@ class ConversionOutputTest {
             assertEquals("before", TextUtils.getText(cell.getContent().get(0)));
             assertEquals("nested", TextUtils.getText(assertInstanceOf(Tbl.class, cell.getContent().get(1))));
             assertTrue(assertInstanceOf(P.class, cell.getContent().get(2)).getContent().isEmpty());
+        }
+    }
+
+    private static byte[] smallPng() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
+        return bytes.toByteArray();
+    }
+
+    @Test
+    void tablesAndImagesUseDefaultDimensionsWithoutAddingSections() throws Exception {
+        var document = converter.convert("<p>original</p>");
+        document.getMainDocumentPart().getJaxbElement().getBody().setSectPr(null);
+        var png = smallPng();
+        String image = "<img width='5000' src='data:image/png;base64," + Base64.getEncoder().encodeToString(png) + "'>";
+        String html = "<table><tr><td>cell</td></tr></table>" + image;
+        int width = new PageDimensions().getWritableWidthTwips();
+        for (var target : List.of(document, roundTrip(document))) {
+            var main = target.getMainDocumentPart();
+            var original = main.getContent().get(0);
+            var xml = XmlUtils.marshaltoString(main.getJaxbElement());
+            var blocks = converter.convertFragment(html, target);
+            assertEquals(List.of(original), main.getContent());
+            assertEquals(xml, XmlUtils.marshaltoString(main.getJaxbElement()));
+            assertEquals(2, blocks.size());
+            var table = assertInstanceOf(Tbl.class, blocks.get(0));
+            assertEquals(BigInteger.valueOf(width), table.getTblGrid().getGridCol().get(0).getW());
+            var run = (R) ((P) blocks.get(1)).getContent().get(0);
+            var drawing = (Drawing) run.getContent().get(0);
+            assertEquals(width * 635L, ((Inline) drawing.getAnchorOrInline().get(0)).getExtent().getCx());
+
+            main.getContent().addAll(blocks);
+            var reopened = roundTrip(target);
+            var root = reopened.getMainDocumentPart().getJaxbElement();
+            assertNull(root.getBody().getSectPr());
+            assertEquals("originalcell", TextUtils.getText(root));
+            assertImage(reopened, root.getBody().getContent().get(2), png);
+        }
+    }
+
+    @Test
+    void layoutWorksWithAnUninitializedMainPart() throws Exception {
+        String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(smallPng()) + "'>";
+        for (String html : List.of("<table><tr><td>cell</td></tr></table>", image)) {
+            for (boolean fragment : List.of(true, false)) {
+                var target = new WordprocessingMLPackage();
+                var main = new MainDocumentPart();
+                target.addTargetPart(main);
+                if (fragment) {
+                    assertEquals(1, converter.convertFragment(html, target).size());
+                    assertTrue(main.getContent().isEmpty());
+                } else {
+                    converter.convert(html, target);
+                    assertEquals(1, main.getContent().size());
+                }
+                assertNull(main.getJaxbElement().getBody().getSectPr());
+            }
         }
     }
 

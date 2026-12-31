@@ -155,6 +155,10 @@ with `convert`. A comment alone produces no blocks by default, but a custom
 argument throws `NullPointerException`. A package without a main document part
 raises `IllegalArgumentException` even for empty input.
 
+Tables and embedded images use the first section's writable width. If the document
+has no section settings, the converter uses docx4j's default page dimensions without
+adding a section. Layout can initialize a new main part's empty document and body.
+
 Insert the blocks only in the **main document part of the same package**. The converter
 adds styles, numbering, images and link relationships there as needed. The list holds
 mutable JAXB objects. Convert again for a second insertion. If conversion fails or
@@ -166,10 +170,11 @@ To keep adjacent tables separate in Word, leave a paragraph between them.
 After an XPath query, a table can be wrapped in a `JAXBElement`. Use
 `org.docx4j.XmlUtils.unwrap(block)` before checking its type.
 
-If you override `convert(String, WordprocessingMLPackage)` to transform HTML,
-also override `convertFragment` for the same behavior at the top level. Table
-cells still call `convert`, so account for transformations running again on cell
-content. See [handlers in fragments and table cells](#handlers-in-fragments-and-table-cells)
+**Transform the HTML once before calling the converter.** Top-level fragment
+rendering bypasses `convert(String, WordprocessingMLPackage)`, but each table cell
+calls it, including nested cells. Applying the same transformation in both overrides
+can escape or replace cell text repeatedly. See
+[handlers in fragments and table cells](#handlers-in-fragments-and-table-cells)
 for the temporary body and document metadata rules.
 
 ## Inline CSS
@@ -410,13 +415,14 @@ or cell. Writing through a cached reference can change the original document or 
 detached body. Allocate bookmark IDs across the entire document, including fragments
 awaiting insertion. Use the package from one thread at a time.
 
-The built-in converter gives handlers a temporary document with the background,
-`mc:Ignorable` and its namespace bindings.
-
-- **`convertFragment`** discards edits to this metadata throughout the fragment,
-  including nested cells and tables rendered by converter subclasses.
-- **`convert`** applies edits and removals when a cell handler returns successfully.
-  If you replace the document root, carry over these properties to keep them.
+- **`convertFragment`**, including on converter subclasses, gives handlers a temporary
+  document with the background, `mc:Ignorable` and its namespace bindings. Edits to
+  these properties are discarded, including in nested cells. If inserted blocks need
+  additional ignorable prefixes, set `mc:Ignorable` and the corresponding namespace
+  bindings on the target document itself outside the handler.
+- **`convert`** on the built-in converter gives cell handlers a temporary document
+  with the same properties. It applies edits and removals when a handler returns
+  successfully. If you replace the document root, carry over these properties to keep them.
 
 For layout, the temporary body gets a copy of the **first section's** settings.
 Edits to the copy are discarded. Make section changes outside fragment and cell
@@ -438,7 +444,7 @@ part replacement because restoring the original shortcut cannot undo relationshi
 
 Never clear the main document root with `setJaxbElement(null)`. Leaving it cleared raises
 `IllegalStateException`. The same check applies when accessing blocks through `RunUtils`,
-rendering a table directly with `TableHandler` or starting another conversion.
+rendering a table or embedding an image directly, or starting another conversion.
 Calling docx4j's `getContent()` directly on a cleared part can
 reload the saved document into the fragment or cell before the converter can detect the change.
 

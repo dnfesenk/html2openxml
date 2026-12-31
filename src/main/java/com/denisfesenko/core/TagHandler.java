@@ -20,6 +20,8 @@ public interface TagHandler {
      * are visible. Fetch the main part and its content from the package on each call.
      * Inside a fragment or cell, do not change sections, clear the document root
      * or replace the main part.
+     * Fragment conversion discards changes to the temporary background,
+     * {@code mc:Ignorable} and its namespace bindings, including inside cells.
      *
      * @param node          The HTML node representing the custom tag to be processed.
      * @param wordMLPackage The WordprocessingMLPackage to be manipulated
