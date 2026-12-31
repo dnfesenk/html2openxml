@@ -63,6 +63,24 @@ class IsolatedHandlerTest {
         var custom = new HtmlToOpenXMLConverter(Map.of("body", handler(pkg ->
                 pkg.getMainDocumentPart().addParagraphOfText("body"))));
         assertTrue(custom.convertFragment("", target).isEmpty());
+        var comment = custom.convertFragment("<!-- comment -->", target);
+        assertEquals(1, comment.size());
+        assertEquals("body", TextUtils.getText(comment.get(0)));
+        assertEquals("original", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void fragmentOnlyCallsTheConvertOverrideForTableCells() throws Exception {
+        var target = converter.convert("original");
+        var custom = new HtmlToOpenXMLConverter() {
+            @Override
+            public WordprocessingMLPackage convert(String html, WordprocessingMLPackage pkg) {
+                return super.convert(html.replace("value", "changed"), pkg);
+            }
+        };
+        var blocks = custom.convertFragment("value<table><tr><td>value</td></tr></table>", target);
+        assertEquals("value", TextUtils.getText(blocks.get(0)));
+        assertEquals("changed", TextUtils.getText(blocks.get(1)));
         assertEquals("original", TextUtils.getText(target.getMainDocumentPart().getJaxbElement()));
     }
 
@@ -939,6 +957,59 @@ class IsolatedHandlerTest {
         withMarker(pkg -> pkg.getMainDocumentPart().getJaxbElement().getBackground().setThemeShade("20"))
                 .convert(MARKER_TABLE, target);
         assertEquals("20", root.getBackground().getThemeShade());
+    }
+
+    @Test
+    void fragmentHandlersCannotCommitRootMetadataEvenInNestedCells() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        background.setColor("112233");
+        root.setBackground(background);
+        root.setIgnorable("abc");
+        McSourceBindings.set(root, Map.of("abc", "urn:original"));
+        var handlers = Map.of("marker", handler(pkg -> {
+            var temporary = pkg.getMainDocumentPart().getJaxbElement();
+            assertNotSame(root, temporary);
+            temporary.getBackground().setColor("445566");
+            temporary.setIgnorable("xyz");
+            McSourceBindings.set(temporary, Map.of("xyz", "urn:temporary"));
+            pkg.getMainDocumentPart().addParagraphOfText("marker");
+        }));
+        String nested = "<table><tr><td>" + MARKER_TABLE + "</td></tr></table>";
+        for (var custom : List.of(new HtmlToOpenXMLConverter(handlers), new HtmlToOpenXMLConverter(handlers) { })) {
+            for (String html : List.of(MARKER_TABLE, "<marker></marker>", nested)) {
+                var blocks = custom.convertFragment(html, target);
+                assertTrue(TextUtils.getText(blocks.get(0)).contains("marker"));
+                assertSame(root, target.getMainDocumentPart().getJaxbElement());
+                assertSame(background, root.getBackground());
+                assertEquals("112233", background.getColor());
+                assertEquals("abc", root.getIgnorable());
+                assertEquals("urn:original", McSourceBindings.of(root).get("abc"));
+            }
+        }
+        var custom = new HtmlToOpenXMLConverter(handlers, true);
+        assertThrows(IllegalArgumentException.class, () ->
+                custom.convertFragment(MARKER_TABLE + "<p align='bad'>error</p>", target));
+        assertSame(background, root.getBackground());
+        assertEquals("abc", root.getIgnorable());
+        custom.convert(MARKER_TABLE, target);
+        assertEquals("445566", root.getBackground().getColor());
+        assertEquals("xyz", root.getIgnorable());
+    }
+
+    @Test
+    void returningFromANestedFragmentPreservesTheOuterMetadataPolicy() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        root.setIgnorable("w14");
+        var custom = new HtmlToOpenXMLConverter(Map.of(
+                "nested", handler(pkg -> converter.convertFragment("inner", pkg)),
+                "marker", handler(pkg -> pkg.getMainDocumentPart().getJaxbElement().setIgnorable("w15"))));
+        custom.convertFragment("<nested></nested>" + MARKER_TABLE, target);
+        assertEquals("w14", root.getIgnorable());
+        custom.convert(MARKER_TABLE, target);
+        assertEquals("w15", root.getIgnorable());
     }
 
     @Test

@@ -153,8 +153,12 @@ public class HtmlToOpenXMLConverter {
      * Converts HTML to blocks for insertion into the target's main document part.
      * The existing body and its last paragraph remain unchanged until the caller inserts
      * the blocks, for example with {@code target.getMainDocumentPart().getContent().addAll(index, blocks)}.
-     * Each call returns a separate list. An empty string skips all handlers. The blocks
-     * are mutable JAXB objects, so convert again for each insertion.
+     * Each call returns a separate list. Only the empty string skips parsing and handlers.
+     * Whitespace can produce a paragraph. Comments alone produce no blocks by default,
+     * but handlers for parser-created elements such as {@code body} still run.
+     * The blocks are mutable JAXB objects, so convert again for each insertion. After
+     * XPath queries, tables can be wrapped in a {@code JAXBElement}. Use
+     * {@code XmlUtils.unwrap(block)} before checking the type.
      *
      * <p>Conversion can add styles, numbering, images and hyperlink relationships to the
      * target. Use the blocks only in that same main part. Even on failure,
@@ -162,22 +166,33 @@ public class HtmlToOpenXMLConverter {
      * Discard the package if rollback is required.
      *
      * <p>Custom handlers must fetch the current body on each call. It contains only
-     * the fragment or current cell. Never write through cached references, edit live sections
-     * in the shared document model, clear the root or replace the main part. Discard the
+     * the fragment or current cell. Changes to the temporary document background,
+     * {@code mc:Ignorable} and its namespace bindings are discarded, including in cells.
+     * Never write through cached references, edit live sections in the shared document
+     * model, clear the root or replace the main part. Discard the
      * package after main part replacement. Allocate IDs such as bookmarks across the whole
      * document. Callbacks can reset the XPath binder, so retrieve current objects after
      * querying. Refresh the document model after section changes or an XPath rebuild.
      * Do not use the package concurrently or keep a body iterator across conversion.
      *
+     * <p>Top-level rendering bypasses {@link #convert(String, WordprocessingMLPackage)}.
+     * Table cells still call it. Subclasses that transform input in that overload should
+     * also override this method and account for the additional calls for cell content.
+     *
      * @param html HTML to convert, possibly empty
      * @param target destination package with a main document part
      * @return a new mutable list of blocks in document order, empty for empty HTML
      * @throws NullPointerException if either argument is null
+     * @throws IllegalArgumentException if the target lacks a main document part, strict
+     *         validation fails, image data is invalid or an image or table limit is exceeded
      * @throws IllegalStateException if a handler replaces the main part or leaves its root cleared
      */
     public List<Object> convertFragment(String html, WordprocessingMLPackage target) {
         Objects.requireNonNull(html, "html");
         Objects.requireNonNull(target, "target");
+        if (target.getMainDocumentPart() == null) {
+            throw new IllegalArgumentException("The target package must have a main document part");
+        }
         // Even empty input would trigger handlers for jsoup's synthetic html and body.
         if (html.isEmpty()) return new ArrayList<>();
         // A custom handler can retain the temporary body's live content list.
@@ -186,9 +201,7 @@ public class HtmlToOpenXMLConverter {
 
     /**
      * Renders a fragment or cell. A replacement body supplies the new blocks on success.
-     * Cell callbacks also propagate the background and {@code mc:Ignorable} on success.
-     * A cell renderer must supply a trailing paragraph when needed. After XPath queries a table
-     * can be wrapped in a {@code JAXBElement}. Use {@code XmlUtils.unwrap} before checking its type.
+     * A cell renderer must supply a trailing paragraph when needed.
      */
     List<Object> renderBlocks(String html, WordprocessingMLPackage wordMLPackage) {
         Document document = Jsoup.parseBodyFragment(html);
@@ -202,7 +215,7 @@ public class HtmlToOpenXMLConverter {
         WordprocessingMLPackage wordMLPackage = output.wordPackage;
         // TableHandler clears the visible body for subclass cell overrides.
         // In a fragment, give it the same temporary body as a custom handler.
-        boolean isolateTables = output.isIsolated() && getClass() != HtmlToOpenXMLConverter.class;
+        boolean subclass = getClass() != HtmlToOpenXMLConverter.class;
         List<Node> activeTags = new ArrayList<>();
         ListNumbering listNumbering = new ListNumbering();
         NodeTraversor.filter(new NodeFilter() {
@@ -242,7 +255,7 @@ public class HtmlToOpenXMLConverter {
             }
 
             private void invoke(Node node, TagHandler handler) {
-                if (!customTags.contains(node.nodeName()) && !(isolateTables && handler instanceof TableHandler)) {
+                if (!customTags.contains(node.nodeName()) && !(subclass && handler instanceof TableHandler)) {
                     handleTag(node, handler);
                     return;
                 }

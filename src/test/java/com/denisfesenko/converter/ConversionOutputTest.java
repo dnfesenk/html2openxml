@@ -56,7 +56,22 @@ class ConversionOutputTest {
         assertTrue(empty.isEmpty());
         empty.add(RunUtils.getObjectFactory().createP());
         assertTrue(converter.convertFragment("", target).isEmpty());
+        for (String whitespace : List.of(" ", "\n")) {
+            var blocks = converter.convertFragment(whitespace, target);
+            assertEquals(1, blocks.size());
+            assertEquals(" ", TextUtils.getText(assertInstanceOf(P.class, blocks.get(0))));
+        }
+        assertTrue(converter.convertFragment("<!-- comment -->", target).isEmpty());
         assertEquals(List.of(original), target.getMainDocumentPart().getContent());
+    }
+
+    @Test
+    void fragmentsRequireAMainDocumentPartBeforeRendering() {
+        var target = new WordprocessingMLPackage();
+        for (String html : List.of("", "plain text", "<ol><li>item</li></ol>")) {
+            var error = assertThrows(IllegalArgumentException.class, () -> converter.convertFragment(html, target));
+            assertTrue(error.getMessage().contains("main document part"));
+        }
     }
 
     @Test

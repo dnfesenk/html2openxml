@@ -6,7 +6,8 @@
 
 - `HtmlToOpenXMLConverter.convertFragment(html, target)` returns ordered blocks for
   insertion into the target's main document part. Conversion leaves existing body
-  content in place and can add package resources even on failure.
+  content in place and can add package resources even on failure. Fragment handlers'
+  edits to the temporary background and `mc:Ignorable` are discarded even in table cells.
 
 ### Changed
 
@@ -24,8 +25,8 @@
 ### Compatibility notes
 
 - Built-in cell handlers see a copy of the first section's settings. Edits to the
-  copy are discarded. Successful handlers can still change the document background
-  and `mc:Ignorable`. A replacement root must include both properties and the
+  copy are discarded. During `convert`, successful handlers can still change the
+  document background and `mc:Ignorable`. A replacement root must include both properties and the
   namespace bindings to keep them.
   Subclasses also get a temporary first section when the original
   is in the document prefix. Settings changed on a tree rebuilt by XPath in a

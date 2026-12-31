@@ -148,8 +148,12 @@ target.save(new File("with-fragment.docx"));
 
 Each call returns a new mutable list in document order. Even leading inline text
 starts in the fragment, leaving the existing body and its last paragraph unchanged.
-An empty string produces an empty list without invoking handlers. Passing `null`
-for either argument throws `NullPointerException`.
+Only the empty string skips parsing and returns an empty list without invoking
+handlers. Whitespace alone can produce a paragraph containing a space, just as
+with `convert`. A comment alone produces no blocks by default, but a custom
+`body` handler still runs on the body that jsoup creates. Passing `null` for either
+argument throws `NullPointerException`. A package without a main document part
+raises `IllegalArgumentException` even for empty input.
 
 Insert the blocks only in the **main document part of the same package**. The converter
 adds styles, numbering, images and link relationships there as needed. The list holds
@@ -158,15 +162,15 @@ you decide against inserting the blocks, resources can remain in the package.
 Embedded images still count toward the document limit. Discard the package if
 you need to undo those changes.
 
-Custom handlers must fetch the current body from the package on each call. Direct
-writes, `RunUtils` and nested `convert` calls see just the fragment or current table
-cell. Avoid cached references to the original document and allocate bookmark IDs
-across the whole document, including fragments awaiting insertion. Do not edit live
-sections through the document model, clear the root or replace the main part.
-Discard the package after main part replacement. Custom handlers and tables rendered
-by converter subclasses can reset the [XPath binder](#xpath-queries). Refresh the
-document model after section changes or an XPath rebuild. Use the package from one
-thread at a time.
+To keep adjacent tables separate in Word, leave a paragraph between them.
+After an XPath query, a table can be wrapped in a `JAXBElement`. Use
+`org.docx4j.XmlUtils.unwrap(block)` before checking its type.
+
+If you override `convert(String, WordprocessingMLPackage)` to transform HTML,
+also override `convertFragment` for the same behavior at the top level. Table
+cells still call `convert`, so account for transformations running again on cell
+content. See [handlers in fragments and table cells](#handlers-in-fragments-and-table-cells)
+for the temporary body and document metadata rules.
 
 ## Inline CSS
 
@@ -398,35 +402,37 @@ The tag name `html2openxml-inherited-style` is reserved for internal cell-style 
 cannot be registered as a custom handler (case-insensitive). These wrappers carry inherited CSS
 without invoking user handlers for `div` or re-running handlers from outside a table.
 
-### Handlers in table cells
+### Handlers in fragments and table cells
 
 Fetch the main part and its current content from the supplied package on each call.
-The built-in converter gives handlers a temporary body containing only the cell's blocks.
-Direct writes, `RunUtils` calls and nested conversions on that package contribute to the
-cell. Writing through a body or content list cached before conversion can put blocks in
-the document before the table instead. A content list obtained inside a built-in cell
-is detached after conversion. Adding blocks to it later has no effect on the document.
-Allocate identifiers such as bookmark IDs across the entire document. Scanning only
-the visible cell can produce duplicates.
+Direct writes, `RunUtils` and nested `convert` calls contribute to the visible fragment
+or cell. Writing through a cached reference can change the original document or a
+detached body. Allocate bookmark IDs across the entire document, including fragments
+awaiting insertion. Use the package from one thread at a time.
 
-The temporary document includes the background, `mc:Ignorable` and its namespace bindings.
-The converter applies edits and removals when the handler returns successfully.
-If you replace the document root, carry over these properties to keep them.
+The built-in converter gives handlers a temporary document with the background,
+`mc:Ignorable` and its namespace bindings.
 
-For layout, handlers see a copy of the **first section's** settings, even when the
-document has several sections. Edits to this copy are discarded. Make section changes
-outside cell handlers. After adding, editing or removing sections, or after an XPath
+- **`convertFragment`** discards edits to this metadata throughout the fragment,
+  including nested cells and tables rendered by converter subclasses.
+- **`convert`** applies edits and removals when a cell handler returns successfully.
+  If you replace the document root, carry over these properties to keep them.
+
+For layout, the temporary body gets a copy of the **first section's** settings.
+Edits to the copy are discarded. Make section changes outside fragment and cell
+handlers. Avoid editing live sections through the shared document model.
+After adding, editing or removing sections, or after an XPath
 query rebuilds the document tree, call `document.getDocumentModel().refresh()` before
 the next conversion. Otherwise docx4j can use stale settings for cell handlers,
 table widths and image sizing.
 
 Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
-`convert` unchanged. This lets overrides write directly to the main part. Edits to the
-original document settings can persist. When the first section is defined in a preceding
-paragraph, overrides temporarily see a copy of that section in the body. Edits to this
+`convert` unchanged. This lets overrides write directly to the main part. During
+`convert`, edits to the original document settings can persist. When the first section
+is defined in a preceding paragraph, overrides temporarily see a copy of that section in the body. Edits to this
 copy or to settings on a replacement tree, including one rebuilt by XPath, are discarded.
 
-Adding or replacing the main document part in a cell throws `IllegalStateException`.
+Adding or replacing the main part in a fragment or cell throws `IllegalStateException`.
 If the handler itself throws, its exception propagates. Discard the package after a main
 part replacement because restoring the original shortcut cannot undo relationship changes.
 
@@ -434,24 +440,25 @@ Never clear the main document root with `setJaxbElement(null)`. Leaving it clear
 `IllegalStateException`. The same check applies when accessing blocks through `RunUtils`,
 rendering a table directly with `TableHandler` or starting another conversion.
 Calling docx4j's `getContent()` directly on a cleared part can
-reload the saved document into the cell before the converter can detect the change.
+reload the saved document into the fragment or cell before the converter can detect the change.
 
 If a cell fails, the converter restores the enclosing body and omits the unfinished table.
-Content converted before the table in the same call remains. Earlier handlers' changes
+During `convert`, content appended before the table remains. Earlier handlers' changes
 to the background and `mc:Ignorable` can also remain, along with styles, numbering,
 images and relationships. Those images still count toward the document limit.
 Discard the package if you need a rollback.
 
 ### XPath queries
 
-Running a custom handler in a built-in table cell resets the docx4j XPath binder.
+Running a custom handler in a fragment or built-in table cell resets the docx4j XPath binder.
 Registering instances of the library's built-in handler classes preserves the binder.
 Subclasses of those handlers count as custom handlers.
-A converter subclass can also reset it when a cell handler runs XPath for the first time.
+A converter subclass resets it when rendering a table in a fragment and can also
+reset it when a cell handler runs XPath for the first time during `convert`.
 Even with `refreshXmlFirst=false`, the next query can invalidate references obtained
 before conversion. Edits through stale references can be lost.
 
-Running XPath in every callback can rebuild the growing cell on each call. Total
+Running XPath in every callback can rebuild the growing fragment or cell on each call. Total
 query time can grow quadratically with the number of blocks. For frequent reads,
 iterate over the current content list or query once after conversion.
 
