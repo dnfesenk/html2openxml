@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Verify installation coordinates, Java 11 bytecode, the Usage example and DOCX output."""
 
+import argparse
 import os
+import posixpath
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,16 +16,49 @@ import zipfile
 import zlib
 
 
-def markdown_blocks(text):
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+CONTENT_TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+RELATIONSHIPS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+RELS_TYPE = "application/vnd.openxmlformats-package.relationships+xml"
+OFFICE_TYPE = "application/vnd.openxmlformats-officedocument."
+MAIN_TYPE = OFFICE_TYPE + "wordprocessingml.document.main+xml"
+OFFICE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+OFFICE_DOCUMENT = OFFICE_REL + "officeDocument"
+XML_WHITESPACE = " \t\r\n"
+XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+DIAGNOSTIC = "failed-readme-output.docx"
+
+# Relationship type -> content type and XML root for the example's supporting parts.
+RELATED_PARTS = {
+    OFFICE_REL + "styles": (OFFICE_TYPE + "wordprocessingml.styles+xml", W + "styles"),
+    OFFICE_REL + "settings": (OFFICE_TYPE + "wordprocessingml.settings+xml", W + "settings"),
+    OFFICE_REL + "numbering": (OFFICE_TYPE + "wordprocessingml.numbering+xml", W + "numbering"),
+    OFFICE_REL + "theme": (OFFICE_TYPE + "theme+xml", "{http://schemas.openxmlformats.org/drawingml/2006/main}theme"),
+    OFFICE_REL + "extended-properties": (
+        OFFICE_TYPE + "extended-properties+xml",
+        "{http://schemas.openxmlformats.org/officeDocument/2006/extended-properties}Properties"),
+    "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties": (
+        "application/vnd.openxmlformats-package.core-properties+xml",
+        "{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}coreProperties"),
+}
+
+
+def markdown_blocks(text, *, other_headings=False):
     """Yield visible headings and fenced examples, preserving comments inside code."""
     fence = None
     comment = False
-    for line in text.splitlines():
+    # Only a whole paragraph can be a standalone underlined release heading.
+    paragraph_start = True
+    underline = re.compile(r" {0,3}(?:=+|-+)\s*")
+    # splitlines() would turn invalid characters inside snippets into newlines.
+    source = re.split(r"\r\n|\r|\n", text)
+    for index, line in enumerate(source):
         if fence:
             closing = line.strip()
             if closing.startswith(fence) and not closing.strip(fence[0]) and not line.startswith("    "):
                 yield "code", language, "\n".join(lines) + "\n"
                 fence = None
+                paragraph_start = True
             else:
                 lines.append(line)
             continue
@@ -45,9 +80,13 @@ def markdown_blocks(text):
             language = words[0] if words else ""
             lines = []
             continue
-        heading = re.match(r"^ {0,3}(##?)\s+(.+)", line.rstrip())
-        if heading:
+        heading = re.match(r"^ {0,3}(#{1,6})\s+(.+)", line.rstrip())
+        if heading and (other_headings or len(heading[1]) <= 2):
             yield "heading", heading[1], re.sub(r"\s+#+$", "", heading[2])
+        elif (other_headings and paragraph_start and re.match(r"^ {0,3}\S", line)
+              and index + 1 < len(source) and underline.fullmatch(source[index + 1])):
+            yield "heading", "setext", line.strip()
+        paragraph_start = not line.strip() or bool(heading) or bool(underline.fullmatch(line))
     if fence:
         raise RuntimeError("Unclosed code fence")
     if comment:
@@ -74,11 +113,25 @@ def release_version(changelog, version, tag_date=None):
                r" +[—-] +(Unreleased|\d{4}-\d{2}-\d{2})")
     releases = []
     previous = None
+    seen_standalone = False
     today = datetime.now(timezone.utc).date()
-    for kind, level, title in markdown_blocks(changelog):
-        if kind != "heading" or level != "##" or title in ("Unreleased", "[Unreleased]"):
+    for kind, level, title in markdown_blocks(changelog, other_headings=True):
+        if kind != "heading":
             continue
         match = re.fullmatch(pattern, title)
+        standalone = title in ("Unreleased", "[Unreleased]")
+        unreleased = standalone or (match and match[3] == "Unreleased")
+        if unreleased and (level != "##" or releases):
+            raise RuntimeError("Use ## Unreleased before all dated releases")
+        if level != "##":
+            if match:
+                raise RuntimeError(f"Use ## for dated changelog headings: {title}")
+            continue
+        if standalone:
+            if seen_standalone:
+                raise RuntimeError("Expected only one standalone ## Unreleased heading")
+            seen_standalone = True
+            continue
         if not match:
             raise RuntimeError(f"Invalid changelog heading: {title}")
         linked, plain, date = match.groups()
@@ -87,7 +140,8 @@ def release_version(changelog, version, tag_date=None):
         if label != ".".join(map(str, number)):
             raise RuntimeError(f"Leading zero in changelog version {label}")
         if previous is not None and number >= previous:
-            raise RuntimeError(f"Expected unique descending changelog versions at {label}")
+            hint = ". Use ## Unreleased for pending maintenance changes" if not releases else ""
+            raise RuntimeError(f"Expected unique descending changelog versions at {label}{hint}")
         previous = number
         if date == "Unreleased":
             continue
@@ -137,8 +191,15 @@ def check_installation(readme, changelog, group, artifact, version, release_tag=
     if sorted(lang for lang, _ in examples) != ["groovy", "kotlin", "xml"]:
         raise RuntimeError("Expected exactly one xml, groovy and kotlin installation example")
     examples = dict(examples)
+    dependency = examples["xml"].strip(XML_WHITESPACE)
+    # Ignore comments for the literal checks, but parse the original snippet below.
+    markup = re.sub(r"<!--.*?-->", "", dependency, flags=re.DOTALL)
+    if "<?" in markup:
+        raise RuntimeError("Omit XML declarations and processing instructions from the Maven dependency")
+    if "<!DOCTYPE" in markup or "&" in markup:
+        raise RuntimeError("Maven dependency must not use a DOCTYPE or entity references")
     try:
-        xml = ET.fromstring(examples["xml"].strip())
+        xml = ET.fromstring(dependency)
     except ET.ParseError as error:
         raise RuntimeError(f"Invalid README Maven dependency XML: {error}") from error
     expected = {"groupId": group, "artifactId": artifact, "version": release}
@@ -146,10 +207,10 @@ def check_installation(readme, changelog, group, artifact, version, release_tag=
         raise RuntimeError("Expected only groupId, artifactId and version in Maven dependency")
     if xml.attrib or any(child.attrib for child in xml):
         raise RuntimeError("Unexpected Maven dependency attributes")
-    if (xml.text or "").strip() or any((node.tail or "").strip() for node in xml):
+    if (xml.text or "").strip(XML_WHITESPACE) or any((node.tail or "").strip(XML_WHITESPACE) for node in xml):
         raise RuntimeError("Unexpected text in Maven dependency")
     for child in xml:
-        if len(child) or (child.text or "").strip() != expected[child.tag]:
+        if len(child) or (child.text or "").strip(XML_WHITESPACE) != expected[child.tag]:
             raise RuntimeError(f"Unexpected Maven {child.tag} in README")
 
     coordinate = f"{group}:{artifact}:{release}"
@@ -161,15 +222,17 @@ def check_installation(readme, changelog, group, artifact, version, release_tag=
         block = re.sub(r"/\*.*?\*/|//[^\n]*", "", examples[language], flags=re.DOTALL)
         pattern = (r"\s*repositories\s*\{\s*mavenCentral\(\)\s*\}\s*"
                    r"dependencies\s*\{\s*" + re.escape(declaration) + r"\s*\}\s*")
-        if not re.fullmatch(pattern, block):
+        if not re.fullmatch(pattern, block, flags=re.ASCII):
             raise RuntimeError(f"Expected only Maven Central and {declaration} in {language}")
 
 
 def check_bytecode(jar, require_classes=False):
+    """The library must contain base classes and pass checks on its module descriptor."""
     count = 0
     with zipfile.ZipFile(jar) as archive:
         for name in archive.namelist():
-            if not name.endswith(".class") or name.split("/")[-1] == "module-info.class":
+            descriptor = name.rsplit("/", 1)[-1] == "module-info.class"
+            if not name.endswith(".class") or (descriptor and not require_classes):
                 continue
             override = re.match(r"META-INF/versions/(\d+)/", name)
             if override and int(override[1]) > 11:
@@ -181,7 +244,7 @@ def check_bytecode(jar, require_classes=False):
             major = int.from_bytes(header[6:], "big")
             if major > 55:
                 raise RuntimeError(f"{jar}: {name} requires newer Java (major={major})")
-            if not override:
+            if not override and not descriptor:
                 count += 1
     if require_classes and not count:
         raise RuntimeError(f"No base classes in {jar}")
@@ -205,21 +268,164 @@ def runtime_jars(jar, classpath_file):
     return jars
 
 
+class DocxTreeBuilder(ET.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        # Stop before entity expansion, regardless of the XML encoding.
+        raise ET.ParseError("DOCTYPE is not allowed in DOCX parts")
+
+
+def docx_part(archive, name, root_tag=None):
+    try:
+        root = ET.fromstring(archive.read(name), parser=ET.XMLParser(target=DocxTreeBuilder()))
+    except (ET.ParseError, LookupError, ValueError) as error:
+        raise RuntimeError(f"Cannot read DOCX part {name}: {error}") from error
+    if root_tag is not None and root.tag != root_tag:
+        raise RuntimeError(f"Unexpected root element in DOCX part {name}: {root.tag}")
+    return root
+
+
+def check_internal_target(name, target, rel_type, parts):
+    if "//" in target or target.endswith("/") or target.startswith("/../"):
+        raise RuntimeError(f"Invalid internal relationship target in {name}: {target}")
+    # word/_rels/document.xml.rels resolves paths relative to word/document.xml.
+    base = posixpath.dirname(posixpath.dirname(name))
+    part = posixpath.normpath(posixpath.join(base, target)).lstrip("/")
+    if part not in parts:
+        raise RuntimeError(f"DOCX relationship in {name} targets missing part {part}")
+    if rel_type in RELATED_PARTS:
+        expected_type, expected_root = RELATED_PARTS[rel_type]
+        media_type, root_tag = parts[part]
+        if media_type != expected_type:
+            raise RuntimeError(f"Unexpected content type for {part}: {media_type}")
+        if root_tag != expected_root:
+            raise RuntimeError(f"Unexpected root element in DOCX part {part}: {root_tag}")
+
+
+def check_relationships(archive, parts):
+    main = []
+    for name in sorted(parts):
+        if not name.lower().endswith(".rels"):
+            continue
+        rels = docx_part(archive, name, RELATIONSHIPS + "Relationships")
+        ids = set()
+        for rel in rels:
+            rel_type = rel.get("Type", "")
+            if rel.tag != RELATIONSHIPS + "Relationship" or not rel_type.strip():
+                raise RuntimeError(f"Invalid DOCX relationship in {name}")
+            identifier = rel.get("Id", "").strip()
+            if not identifier or identifier in ids:
+                raise RuntimeError(f"Missing or duplicate relationship Id in {name}")
+            ids.add(identifier)
+            mode = rel.get("TargetMode", "Internal")
+            if mode not in ("Internal", "External"):
+                raise RuntimeError(f"Invalid relationship TargetMode in {name}")
+            target = rel.get("Target", "")
+            if not target.strip():
+                raise RuntimeError(f"Missing relationship target in {name}")
+            if mode == "Internal":
+                check_internal_target(name, target, rel_type, parts)
+            elif rel_type in RELATED_PARTS:
+                raise RuntimeError(f"External relationship for DOCX supporting part in {name}: {rel_type}")
+            if name == "_rels/.rels" and rel_type == OFFICE_DOCUMENT:
+                main.append(rel)
+    if (len(main) != 1 or main[0].get("TargetMode", "Internal") != "Internal"
+            or main[0].get("Target") not in ("word/document.xml", "/word/document.xml")):
+        raise RuntimeError("Expected one internal officeDocument relationship to word/document.xml in _rels/.rels")
+
+
+def check_content_types(archive, parts):
+    """Return each part's media type and the root tag of any supporting XML part."""
+    types = docx_part(archive, "[Content_Types].xml", CONTENT_TYPES + "Types")
+    defaults = {}
+    overrides = {}
+    for node in types:
+        content_type = node.get("ContentType", "").strip()
+        if node.tag == CONTENT_TYPES + "Default":
+            extension = node.get("Extension", "").strip().lower()
+            if not extension or extension in defaults:
+                raise RuntimeError(f"Missing or duplicate content type extension: {extension!r}")
+            defaults[extension] = content_type
+        elif node.tag == CONTENT_TYPES + "Override":
+            path = node.get("PartName", "")
+            if not path.startswith("/") or path[1:] not in parts:
+                raise RuntimeError(f"DOCX content type override names a missing part: {path}")
+            if path in overrides:
+                raise RuntimeError(f"Duplicate DOCX content type override for {path}")
+            overrides[path] = content_type
+        else:
+            raise RuntimeError(f"Unexpected element in DOCX content types: {node.tag}")
+
+    if defaults.get("rels") != RELS_TYPE:
+        raise RuntimeError("Expected one default .rels content type in [Content_Types].xml")
+    if overrides.get("/word/document.xml") != MAIN_TYPE:
+        raise RuntimeError("Expected one DOCX main document content type for /word/document.xml")
+
+    metadata = {}
+    for name in sorted(parts):
+        _, dot, suffix = posixpath.basename(name).rpartition(".")
+        extension = suffix.lower() if dot else ""
+        content_type = overrides.get("/" + name, defaults.get(extension))
+        if not content_type:
+            raise RuntimeError(f"Missing DOCX content type for {name}")
+        # Relationships and the main document have their own structural checks.
+        media_type = content_type.partition(";")[0].strip().lower()
+        root_tag = None
+        if extension == "rels":
+            if content_type != RELS_TYPE:
+                raise RuntimeError(f"Invalid .rels content type for {name}")
+        elif name != "word/document.xml" and (extension == "xml" or media_type.endswith(("+xml", "/xml"))):
+            root_tag = docx_part(archive, name).tag
+        metadata[name] = (media_type, root_tag)
+    return metadata
+
+
+def check_docx_package(archive):
+    names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
+    if len({name.casefold() for name in names}) != len(names):
+        raise RuntimeError("Duplicate DOCX part name")
+    parts = set(names) - {"[Content_Types].xml"}
+    metadata = check_content_types(archive, parts)
+    check_relationships(archive, metadata)
+
+
 def check_docx(path):
     if isinstance(path, Path) and not path.is_file():
         raise RuntimeError(f"README example did not create {path}")
     with zipfile.ZipFile(path) as archive:
-        document = ET.fromstring(archive.read("word/document.xml"))
-    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-    body = document.find("w:body", ns)
-    tags = [node.tag for node in body] if body is not None else []
-    prefix = "{" + ns["w"] + "}"
-    if tags not in ([prefix + "p"], [prefix + "p", prefix + "sectPr"]):
+        check_docx_package(archive)
+        document = docx_part(archive, "word/document.xml", W + "document")
+    if [node.tag for node in document] != [W + "body"]:
+        raise RuntimeError("Unexpected DOCX structure: expected one document body")
+    body = document[0]
+    tags = [node.tag for node in body]
+    if tags not in ([W + "p"], [W + "p", W + "sectPr"]):
         raise RuntimeError("Expected a single top-level DOCX paragraph and optional section properties")
-    paragraphs = document.findall("w:body/w:p", ns)
-    if len(document.findall(".//w:p", ns)) != 1:
+    if len(list(document.iter(W + "p"))) != 1:
         raise RuntimeError("Expected a single top-level DOCX paragraph")
-    text = "".join(node.text or "" for node in paragraphs[0].findall(".//w:t", ns))
+
+    # The example has plain text and optional page layout, with no other content.
+    allowed = {
+        W + "p": (W + "r",),
+        W + "r": (W + "t",),
+        W + "sectPr": (W + "pgSz", W + "pgMar", W + "cols", W + "docGrid"),
+        W + "cols": (W + "col",),
+    }
+    texts = []
+    for node in document.iter():
+        if node is not document and node is not body:
+            for child in node:
+                if child.tag not in allowed.get(node.tag, ()):
+                    raise RuntimeError(f"Unexpected DOCX content: {child.tag}")
+        value = node.text or ""
+        if node.tag == W + "t":
+            if value != value.strip(XML_WHITESPACE) and node.get(XML_SPACE) != "preserve":
+                raise RuntimeError('DOCX text with edge whitespace requires xml:space="preserve"')
+            texts.append(value)
+        elif value.strip(XML_WHITESPACE):
+            raise RuntimeError("Unexpected DOCX text outside the paragraph's w:t elements")
+        if (node.tail or "").strip(XML_WHITESPACE):
+            raise RuntimeError("Unexpected DOCX text between elements")
+    text = "".join(texts)
     if text != "Hello, world!":
         raise RuntimeError(f"Unexpected DOCX text: {text!r}")
 
@@ -269,20 +475,32 @@ def usage_source(readme):
     return examples[0]
 
 
-def build_paths(root, pom, artifact, version):
-    build = pom.findtext("{*}build/{*}directory", "target")
-    name = pom.findtext("{*}build/{*}finalName", f"{artifact}-{version}")
-    if "${" in build or "${" in name:
-        raise RuntimeError("Use literal Maven build directory and finalName for the smoke check")
-    return root / build / f"{name}.jar", root / build / "runtime-classpath.txt"
+def build_directory(root, pom):
+    build = pom.findtext("{*}build/{*}directory", "target").strip().replace("\\", "/")
+    build = re.sub(r"^\$\{(?:project\.)?basedir\}(?=/|$)", ".", build)
+    if "${" in build:
+        raise RuntimeError("Use a literal Maven build directory or a path relative to ${project.basedir}")
+    if not build or "\n" in build or "\r" in build:
+        raise RuntimeError("Expected a nonempty, single-line Maven build directory")
+    if any(char in build for char in "*?["):
+        raise RuntimeError("Maven build directory must not contain artifact glob characters (* ? [)")
+    return Path(os.path.normpath(root / build))
 
 
-def main():
-    expected = expected_java()
+def main(show_build_directory=False):
     root = Path(__file__).resolve().parent.parent
-    readme = (root / "README.md").read_text(encoding="utf-8")
-    example = usage_source(readme)
+    if not show_build_directory:
+        (root / "target" / DIAGNOSTIC).unlink(missing_ok=True)
     pom = ET.parse(root / "pom.xml").getroot()
+    build = build_directory(root, pom)
+    if show_build_directory:
+        print(build)
+        return
+    diagnostic = build / DIAGNOSTIC
+    if build != root / "target":
+        diagnostic.unlink(missing_ok=True)
+
+    expected = expected_java()
     coordinates = []
     for key in ("groupId", "artifactId", "version"):
         value = pom.findtext(f"{{*}}{key}", "").strip()
@@ -290,12 +508,17 @@ def main():
             raise RuntimeError(f"Expected an explicit project {key} in pom.xml")
         coordinates.append(value)
     group, artifact, version = coordinates
+    name = pom.findtext("{*}build/{*}finalName", f"{artifact}-{version}").strip()
+    if "${" in name:
+        raise RuntimeError("Use a literal Maven finalName for the smoke check")
+
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    example = usage_source(readme)
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     check_installation(readme, changelog, group, artifact, version,
                        release_tag=os.environ.get("RELEASE_TAG"), tag_date=os.environ.get("RELEASE_TAG_DATE"))
 
-    jar, classpath_file = build_paths(root, pom, artifact, version)
-    jars = runtime_jars(jar, classpath_file)
+    jars = runtime_jars(build / f"{name}.jar", build / "runtime-classpath.txt")
 
     java_home = os.environ.get("JAVA_HOME")
     java = str(Path(java_home) / "bin" / "java") if java_home else "java"
@@ -309,14 +532,14 @@ def main():
         source.write_text(example, encoding="utf-8")
         subprocess.run([javac, "--release", "11", "-encoding", "UTF-8", "-cp", classpath,
                         "-d", work, str(source)], check=True, timeout=300)
-        subprocess.run([java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath)),
-                        "Main"], cwd=work, check=True, timeout=300)
         output = work_dir / "output.docx"
         try:
+            subprocess.run([java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath)),
+                            "Main"], cwd=work, check=True, timeout=300)
             check_docx(output)
         except Exception:
             if output.is_file():
-                shutil.copyfile(output, jar.parent / "failed-readme-output.docx")
+                shutil.copyfile(output, diagnostic)
             raise
     note = "" if expected else " (Java version unchecked)"
     print("PASS: installation coordinates and changelog, bytecode <= 55, "
@@ -324,4 +547,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-directory", action="store_true", help="Print the Maven build directory and exit")
+    main(show_build_directory=parser.parse_args().build_directory)
