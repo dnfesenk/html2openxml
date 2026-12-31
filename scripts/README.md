@@ -1,7 +1,8 @@
 # Development scripts
 
-- `readme_smoke.py` compiles the usage example from the project README, checks
-  Java 11 bytecode compatibility and reads the generated DOCX. Run it after
+- `readme_smoke.py` checks Java 11 bytecode compatibility, compiles and runs the
+  README's [Usage](../README.md#usage) and [fragment](../README.md#inserting-html-fragments)
+  examples, and validates both DOCX files. Run it after
   building the JAR and `runtime-classpath.txt` in the Maven build directory
   as described in the [local checks](../CONTRIBUTING.md#local-checks).
 - `table_benchmark.sh` runs the table conversion benchmark described below.
