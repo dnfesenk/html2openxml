@@ -165,6 +165,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
         if (bindings != null) McSourceBindings.set(temporary, bindings);
         if (original.getBackground() != null) temporary.setBackground(XmlUtils.deepCopy(original.getBackground()));
         wordPackage.setUserData(KEY, main);
+        layout.beforeCallback();
         try {
             // Setting the root also invalidates the XPath binder for the previous document.
             main.setJaxbElement(temporary);

@@ -333,6 +333,76 @@ class IsolatedHandlerTest {
         return ((Inline) drawing.getAnchorOrInline().get(0)).getExtent().getCx();
     }
 
+    private static void addSectionBreak(WordprocessingMLPackage target) {
+        var main = target.getMainDocumentPart();
+        var section = XmlUtils.deepCopy(main.getJaxbElement().getBody().getSectPr());
+        width(section, 3000);
+        var properties = RunUtils.getObjectFactory().createPPr();
+        properties.setSectPr(section);
+        main.addParagraphOfText("break").setPPr(properties);
+    }
+
+    @Test
+    void sectionBreakInsideAFragmentDoesNotChangeLaterTables() throws Exception {
+        var marker = handler(IsolatedHandlerTest::addSectionBreak);
+        var subclass = new HtmlToOpenXMLConverter(Map.of("marker", marker)) { };
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", marker, "table", new TableHandler() { }));
+        String table = "<table><tr><td>cell</td></tr></table>";
+        for (var renderer : List.of(subclass, custom)) {
+            var target = converter.convert("original");
+            var body = target.getMainDocumentPart().getJaxbElement().getBody();
+            width(body.getSectPr(), 9000);
+            var xml = XmlUtils.marshaltoString(body);
+            var blocks = renderer.convertFragment(table + "<marker></marker>" + table, target);
+            assertEquals(3, blocks.size());
+            var section = assertInstanceOf(P.class, blocks.get(1)).getPPr().getSectPr();
+            assertEquals(BigInteger.valueOf(3000), section.getPgSz().getW());
+            for (var block : List.of(blocks.get(0), blocks.get(2))) {
+                var grid = assertInstanceOf(Tbl.class, block).getTblGrid();
+                assertEquals(BigInteger.valueOf(9000), grid.getGridCol().get(0).getW());
+            }
+            assertEquals(xml, XmlUtils.marshaltoString(body));
+        }
+    }
+
+    @Test
+    void fragmentImageIgnoresSectionBreaksAfterXPathAndModelRefresh() throws Exception {
+        var target = converter.convert("original");
+        var section = target.getMainDocumentPart().getJaxbElement().getBody().getSectPr();
+        width(section, 9000);
+        var image = Jsoup.parse(oversizedImage()).selectFirst("img");
+        var failure = new IllegalStateException("nested handler failed");
+        var nested = withMarker(pkg -> { throw failure; });
+        var custom = withMarker(pkg -> {
+            addSectionBreak(pkg);
+            queryParagraphs(pkg);
+            pkg.getDocumentModel().refresh();
+            assertSame(failure, assertThrows(IllegalStateException.class,
+                    () -> nested.convertFragment("<marker></marker>", pkg)));
+            pkg.getMainDocumentPart().getContent().add(RunUtils.getObjectFactory().createP());
+            new ImageHandler().handleTag(image, pkg);
+        });
+        var blocks = custom.convertFragment("<marker></marker>", target);
+        assertEquals(9000 * 635L, imageWidth(blocks.get(1)));
+        assertSame(section, target.getDocumentModel().getSections().get(0).getSectPr());
+    }
+
+    @Test
+    void subclassCellIgnoresItsOwnSectionBreakAfterFailedCallerRefresh() throws Exception {
+        var target = twoSections();
+        var model = target.getDocumentModel();
+        var body = target.getMainDocumentPart().getJaxbElement().getBody();
+        body.getSectPr().getPgSz().setW(null);
+        assertThrows(NullPointerException.class, model::refresh);
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(IsolatedHandlerTest::addSectionBreak))) { };
+        String nested = "<table><tr><td>inner</td></tr></table>";
+        custom.convert("<table><tr><td><marker></marker>" + nested + "</td></tr></table>", target);
+        var outer = (Tbl) body.getContent().get(1);
+        var cell = (Tc) ((Tr) outer.getContent().get(0)).getContent().get(0);
+        var inner = assertInstanceOf(Tbl.class, cell.getContent().get(1));
+        assertEquals(BigInteger.valueOf(4000), inner.getTblGrid().getGridCol().get(0).getW());
+    }
+
     @Test
     void appendUsesNewlySuppliedFirstSectionWidthWithoutRefreshingTheModel() throws Exception {
         var target = twoSections();

@@ -19,18 +19,30 @@ import java.util.function.Supplier;
  * @hidden
  */
 public final class SectionLayout {
+    // The output destination can change during a nested conversion while the
+    // main part still holds the enclosing callback's temporary body.
+    private static final String CALLBACK_KEY = SectionLayout.class.getName() + ".callback";
+
     private final WordprocessingMLPackage target;
+    private final Object enclosingCallback;
     private final DocumentModel model;
     private final List<SectionWrapper> sections;
     private final SectPr first;
 
     public SectionLayout(WordprocessingMLPackage target) {
         this.target = target;
+        enclosingCallback = target.getUserData(CALLBACK_KEY);
         model = withDefaultWidths(target::getDocumentModel);
         sections = model.getSections();
+        var last = target.getMainDocumentPart().getJaxbElement().getBody().getSectPr();
+        if (enclosingCallback instanceof SectionLayout) {
+            // The temporary body carries the first section. Its paragraphs and
+            // even a model refreshed here can contain fragment section breaks.
+            first = last != null ? last : ((SectionLayout) enclosingCallback).first;
+            return;
+        }
         // A failed refresh can leave just the first paragraph section or no
         // sections at all. A body section may also have been added since then.
-        var last = target.getMainDocumentPart().getJaxbElement().getBody().getSectPr();
         var cached = sections.isEmpty() ? null : sections.get(0).getSectPr();
         first = sections.size() < 2 && last != null && last != cached
                 ? orderedSections().get(0) : cached;
@@ -108,7 +120,12 @@ public final class SectionLayout {
         return new PageDimensions(first).getWritableWidthTwips();
     }
 
+    public void beforeCallback() {
+        target.setUserData(CALLBACK_KEY, this);
+    }
+
     public void restoreAfterCallback() {
+        target.setUserData(CALLBACK_KEY, enclosingCallback);
         // refresh() replaces the section list. Rescan only if the callback
         // rebuilt the model against the temporary document.
         if (model.getSections() != sections) {

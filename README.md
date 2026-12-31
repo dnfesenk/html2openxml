@@ -431,8 +431,10 @@ awaiting insertion. Use the package from one thread at a time.
   successfully. If you replace the document root, carry over these properties to keep them.
 
 For layout, the temporary body gets a copy of the **first section's** settings.
-Edits to the copy are discarded. Make section changes outside fragment and cell
-handlers. Avoid editing live sections through the shared document model.
+Section breaks in the fragment or cell do not change the width used for later
+tables and images during conversion. Edits to the copy are discarded. Change
+the target's sections outside handlers and avoid editing live sections through
+the shared document model.
 If you fill in a missing width on the existing first section, the converter uses
 it on the next call without a refresh. For other section changes, or after an XPath
 query rebuilds the document tree, call `document.getDocumentModel().refresh()` before
@@ -442,8 +444,9 @@ and images can still use the default page dimensions.
 
 If a section contains `w:pgSz` without `w:w`, docx4j can fail to build or refresh
 its model directly. A failed refresh can leave the cached section list incomplete.
-When the body defines the final section, the converter checks the document for
-the first section if the cache is empty or contains only a different section.
+When the target body defines the final section, the converter searches the
+original document for the first section if the cache is empty or contains only
+a different section. It skips this search while a temporary body is visible.
 This search can repeat until a refresh succeeds. The fallback leaves the XML
 unchanged. Supply any missing widths and refresh before reading dimensions
 directly from docx4j, since its cache can still contain the fallback width.

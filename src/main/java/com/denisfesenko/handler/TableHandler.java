@@ -380,6 +380,7 @@ public class TableHandler implements TagHandler {
         // Route RunUtils writes from the override to the cleared main part, even
         // when the enclosing table belongs to an isolated output.
         target.setUserData(OUTPUT_KEY, main);
+        layout.beforeCallback();
         try {
             // Clearing the prefix hides paragraph sections from a model refresh.
             // Keep the original first page dimensions available to nested tables and images.
