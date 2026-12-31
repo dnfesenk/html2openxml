@@ -104,9 +104,26 @@ starting with `${project.basedir}/` or `${basedir}/`. Avoid artifact glob charac
 
 ## README example conventions
 
-Use top-level `## Installation` and `## Usage` headings and fenced code blocks outside lists.
-The checker does not support setext headings or list nesting. Keep the first Java example
-under Usage in the default package with a public class named `Main`.
+The smoke checker scans all of `README.md` and `CHANGELOG.md` for the same limited
+Markdown subset. It flags common unsupported forms, but it cannot detect every case.
+
+- In the README, use top-level `## Installation` and `## Usage` headings. The next `#` or `##`
+  heading ends the section. Use `###` for subsections. Setext headings (underlined
+  with `=` or `-`) are unsupported. The checker only flags simple single-line titles.
+- Keep code blocks outside lists and block quotes. Open a fence with at least three
+  backticks or tildes and a language name. Close it with at least as many of the same character.
+  Indent fences with zero to three spaces. Tab-indented closing fences are unsupported.
+- Keep block comments outside lists. Start them with `<!--` after at most three
+  spaces. Avoid `<!-->`, `<!--->` and openers indented by four or more spaces.
+  Leave only spaces or tabs after `-->` on its line. GitHub treats the rest of that
+  line as part of the HTML block, so start any following Markdown on a new line.
+- Use Markdown for layout and fenced code for HTML examples. The checker rejects
+  raw HTML blocks starting with `<pre>`, `<script>`, `<style>`, `<textarea>`, `<div>`,
+  `<details>` or `<table>`. Leave a blank line after other raw HTML blocks so
+  GitHub renders the following headings and examples as Markdown.
+
+Keep the first Java example under Usage in the default package with a public class
+named `Main`.
 
 Installation must contain exactly three fenced examples.
 
