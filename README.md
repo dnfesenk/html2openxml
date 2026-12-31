@@ -188,12 +188,31 @@ in Word's control properties. Matching includes case and spaces and ignores the
 title (alias). Nested controls, table cells, headers, footers and inline placeholders
 are outside the search.
 
-The converter rejects blank tags, missing or duplicate matches, locked or data-bound
-controls and other control types before rendering. Each call replaces the previous
-blocks, keeps the control and its formatting, and clears the placeholder display
-flag. An empty fragment leaves one empty paragraph. If rendering fails, the original
-control content remains in place. As with `convertFragment`, the package can retain
-new styles, numbering, images and relationships even on failure.
+Before rendering, the converter rejects blank tags, missing or duplicate matches,
+data bindings and other control types. Prepare the template as follows.
+
+- Clear both locking options in Word's properties for the target and any controls
+  inside it. Even a deletion-only lock (`sdtLocked`) prevents replacement.
+  A `w:lock` without a value defaults to unlocked.
+- Keep section breaks outside the target. Put both ends of each bookmark or
+  comment range inside the target or both outside. The converter rejects a
+  section break or unmatched marker inside the target.
+
+The method calls the public [`convertFragment`](#inserting-html-fragments) and
+checks the live target again before replacing its entire content container.
+Transform the HTML once and follow the [handler rules](#handlers-in-fragments-and-table-cells).
+Handler exceptions propagate unchanged. If rendering fails, the original content
+and placeholder state remain intact.
+
+After success, fetch the content list again. The old list is detached. The control
+keeps its properties except for the placeholder display flag. The converter leaves
+the control's formatting in place without copying it to the new runs. An empty
+fragment leaves one empty paragraph.
+
+Tables and images use the first section's width even when the control is in a later
+section. The package can retain styles, numbering, images and relationships after
+success or failure. Images from earlier replacements still count toward the document
+limit, so repeated replacements can reach that limit.
 
 ## Inline CSS
 

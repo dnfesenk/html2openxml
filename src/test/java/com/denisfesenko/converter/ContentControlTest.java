@@ -22,6 +22,7 @@ import org.jsoup.nodes.Node;
 import org.junit.jupiter.api.Test;
 
 import javax.xml.namespace.QName;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -112,6 +113,38 @@ class ContentControlTest {
     }
 
     @Test
+    void usesTheLiveControlAfterAnOverrideRebuildsTheDocumentWithXPath() throws Exception {
+        for (boolean refresh : List.of(false, true)) {
+            var document = WordprocessingMLPackage.createPackage();
+            var main = document.getMainDocumentPart();
+            var original = control("target", "<w:showingPlcHdr/>");
+            main.getContent().add(original);
+            var custom = new HtmlToOpenXMLConverter() {
+                @Override
+                public List<Object> convertFragment(String html, WordprocessingMLPackage target) {
+                    var blocks = super.convertFragment(html, target);
+                    assertDoesNotThrow(() -> target.getMainDocumentPart().getJAXBNodesViaXPath("//w:p", refresh));
+                    return blocks;
+                }
+            };
+            custom.replaceContentControl(document, "target", "replacement");
+            var live = assertInstanceOf(SdtBlock.class, XmlUtils.unwrap(main.getContent().get(0)));
+            assertNotSame(original, live);
+            assertEquals("replacement", TextUtils.getText(main.getJaxbElement()));
+            assertFalse(XmlUtils.marshaltoString(live).contains("showingPlcHdr"));
+        }
+    }
+
+    @Test
+    void ignoresControlsWithoutPropertiesAndDefaultsAnOmittedLockValueToUnlocked() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var target = control("target", "<w:lock/>");
+        document.getMainDocumentPart().getContent().addAll(List.of(new SdtBlock(), target));
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(target));
+    }
+
+    @Test
     void emptyFragmentsLeaveOneEmptyParagraphEvenWhenContentWasAbsent() throws Exception {
         var document = WordprocessingMLPackage.createPackage();
         var empty = new SdtBlock();
@@ -127,12 +160,12 @@ class ContentControlTest {
         }
     }
 
-    private void assertRejected(WordprocessingMLPackage document, String tag, String reason) {
+    private void assertRejected(WordprocessingMLPackage document, String tag, String... reasons) {
         var root = document.getMainDocumentPart().getJaxbElement();
         var before = XmlUtils.marshaltoString(root);
         var error = assertThrows(IllegalArgumentException.class,
                 () -> noRendering.replaceContentControl(document, tag, "<h2>new</h2>"));
-        assertTrue(error.getMessage().contains(reason), error::getMessage);
+        for (String reason : reasons) assertTrue(error.getMessage().contains(reason), error::getMessage);
         assertEquals(before, XmlUtils.marshaltoString(document.getMainDocumentPart().getJaxbElement()));
     }
 
@@ -154,6 +187,8 @@ class ContentControlTest {
         }
         body.add(control("Terms", ""));
         assertRejected(document, "Terms", "Duplicate");
+        body.set(1, new JAXBElement<>(new QName(Namespaces.NS_WORD12, "sdt"), SdtBlock.class, control("Terms", "")));
+        assertRejected(document, "Terms", "Duplicate");
     }
 
     @Test
@@ -163,7 +198,7 @@ class ContentControlTest {
         for (String lock : List.of("contentLocked", "sdtLocked", "sdtContentLocked")) {
             body.clear();
             body.add(control("target", "<w:lock w:val='" + lock + "'/>"));
-            assertRejected(document, "target", "locked");
+            assertRejected(document, "target", "locked", lock);
         }
         for (String binding : List.of("w:dataBinding", "w15:dataBinding")) {
             body.clear();
@@ -175,8 +210,62 @@ class ContentControlTest {
                 "w14:checkbox", "w14:entityPicker", "w15:repeatingSection", "w15:repeatingSectionItem")) {
             body.clear();
             body.add(control("target", "<" + type + "/>"));
-            assertRejected(document, "target", "rich text");
+            assertRejected(document, "target", "rich text", type.substring(type.indexOf(':') + 1));
         }
+    }
+
+    private static P paragraph(String xml) throws Exception {
+        return (P) XmlUtils.unmarshalString("<w:p xmlns:w='" + Namespaces.NS_WORD12 + "'>" + xml + "</w:p>");
+    }
+
+    @Test
+    void rejectsSectionBreaksAndLockedDescendantsOnlyInsideTheTarget() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var outer = control("outer", "");
+        var target = control("target", "");
+        document.getMainDocumentPart().getContent().addAll(List.of(outer, target));
+        var blocks = outer.getSdtContent().getContent();
+        blocks.add(paragraph("<w:pPr><w:sectPr/></w:pPr>"));
+        assertRejected(document, "outer", "section break");
+        blocks.set(1, control("target", "<w:lock w:val='sdtContentLocked'/>"));
+        assertRejected(document, "outer", "nested", "sdtContentLocked");
+        blocks.set(1, paragraph("""
+                <w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent/></w:sdt>
+                """));
+        assertRejected(document, "outer", "nested", "contentLocked");
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(target));
+    }
+
+    @Test
+    void rangesMustHaveBothEndsInsideOrBothOutsideTheControl() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var body = document.getMainDocumentPart().getContent();
+        var target = control("target", "");
+        var blocks = target.getSdtContent().getContent();
+        for (String range : List.of("bookmark", "commentRange")) {
+            String expected = range.equals("bookmark") ? "bookmark" : "comment range";
+            var start = paragraph("<w:" + range + "Start w:id='7'/>");
+            var end = paragraph("<w:" + range + "End w:id='7'/>");
+            body.clear();
+            body.addAll(List.of(target, end));
+            blocks.add(start);
+            assertRejected(document, "target", expected + " start");
+            blocks.remove(start);
+            body.clear();
+            body.addAll(List.of(start, target));
+            blocks.add(end);
+            assertRejected(document, "target", expected + " end");
+            blocks.remove(end);
+        }
+        body.clear();
+        body.addAll(List.of(paragraph("<w:bookmarkStart w:id='9' w:name='outer'/>"), target,
+                paragraph("<w:bookmarkEnd w:id='9'/>")));
+        blocks.add(paragraph("<w:bookmarkStart w:id='7' w:name='inner'/><w:commentRangeStart w:id='7'/>"));
+        blocks.add(paragraph("<w:bookmarkEnd w:id='7'/><w:commentRangeEnd w:id='7'/>"));
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(target));
+        assertEquals(3, body.size());
     }
 
     @Test
@@ -236,13 +325,31 @@ class ContentControlTest {
     }
 
     @Test
+    void nullFragmentBlockDoesNotDiscardOriginalContent() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var control = control("target", "<w:showingPlcHdr/>");
+        document.getMainDocumentPart().getContent().add(control);
+        var before = XmlUtils.marshaltoString(control);
+        var custom = new HtmlToOpenXMLConverter() {
+            @Override
+            public List<Object> convertFragment(String html, WordprocessingMLPackage target) {
+                return Arrays.asList(new P(), null);
+            }
+        };
+        var error = assertThrows(NullPointerException.class,
+                () -> custom.replaceContentControl(document, "target", "input"));
+        assertEquals("fragment block", error.getMessage());
+        assertEquals(before, XmlUtils.marshaltoString(control));
+    }
+
+    @Test
     void strictAndHandlerFailuresKeepTheOriginalContentAndAllowRetry() throws Exception {
         var document = converter.convert("prefix");
         var control = control("target", "<w:showingPlcHdr/>");
         document.getMainDocumentPart().getContent().add(control);
         var original = control.getSdtContent().getContent().get(0);
         var before = XmlUtils.marshaltoString(document.getMainDocumentPart().getJaxbElement());
-        var failure = new IllegalStateException("handler failed");
+        var failure = new UnsupportedOperationException("handler failed");
         TagHandler handler = new TagHandler() {
             @Override
             public void handleTag(Node node, WordprocessingMLPackage target) {
@@ -259,7 +366,7 @@ class ContentControlTest {
         assertThrows(IllegalArgumentException.class, () -> strict.replaceContentControl(document, "target",
                 "<p>partial</p><p align='bad'>error</p>"));
         assertEquals(before, XmlUtils.marshaltoString(document.getMainDocumentPart().getJaxbElement()));
-        assertSame(failure, assertThrows(IllegalStateException.class, () -> strict.replaceContentControl(
+        assertSame(failure, assertThrows(UnsupportedOperationException.class, () -> strict.replaceContentControl(
                 document, "target", "<p>partial</p><broken></broken>")));
         assertEquals(before, XmlUtils.marshaltoString(document.getMainDocumentPart().getJaxbElement()));
         assertSame(original, control.getSdtContent().getContent().get(0));

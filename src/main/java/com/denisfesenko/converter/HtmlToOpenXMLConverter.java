@@ -209,38 +209,54 @@ public class HtmlToOpenXMLConverter {
     /**
      * Replaces the contents of one rich text content control directly in the main document body.
      * Matches the Word Tag ({@code w:tag}) exactly, including case and whitespace. The alias,
-     * inline controls, nested controls, table cells, headers and footers are ignored.
-     * The control keeps its properties and formatting except for the placeholder display flag.
-     * Each call replaces all previous blocks. An empty fragment leaves one empty paragraph.
+     * inline controls, nested controls, table cells, headers and footers are excluded from lookup.
+     * The target and its descendants must be unlocked. Even a deletion-only lock
+     * ({@code sdtLocked}) prevents replacement. A lock with no value defaults to unlocked.
+     * Keep section breaks outside the target. Both ends of each bookmark or comment
+     * range must be inside the target or both outside.
+     *
+     * <p>Each call replaces the entire content container and clears the placeholder display
+     * flag. Fetch the current content again after replacement. The control retains its
+     * other properties, including formatting, which the converter does not copy to the new
+     * runs. An empty fragment leaves one empty paragraph.
      *
      * <p>The target is validated before {@link #convertFragment(String, WordprocessingMLPackage)}
-     * runs. If conversion fails, the original control content and placeholder state remain intact.
-     * The same handler restrictions and package side effects apply as for fragment conversion.
-     * Styles, numbering, images and relationships can remain even on failure. Discard the
-     * package if those changes must also be rolled back.
+     * runs and checked again before replacement in case XPath rebuilt the document tree.
+     * The same handler restrictions apply. Handler exceptions propagate unchanged.
+     * Tables and images use the first section's width even in later sections.
+     * If conversion fails, the original content and placeholder state remain intact.
+     * Styles, numbering, images and relationships can remain after success or failure.
+     * Images from previous replacements still count toward the document limit.
+     * Discard the package if those changes must also be rolled back.
      *
      * @param document destination package with a main document part
      * @param tag nonblank Word tag of the control
      * @param html replacement HTML, possibly empty
-     * @throws NullPointerException if any argument is null
+     * @throws NullPointerException if any argument, the fragment list or a fragment block is null
      * @throws IllegalArgumentException if the tag is blank, the main part is missing, the tag
      *         matches zero or multiple top-level block controls, the control is locked,
-     *         data-bound or not rich text, or fragment validation fails
-     * @throws IllegalStateException if fragment conversion encounters a package or handler error
+     *         data-bound or not rich text, it contains a locked control, section break or
+     *         unmatched bookmark or comment range marker, or fragment validation fails
+     * @throws IllegalStateException if a handler replaces the main part or leaves its root cleared,
+     *         an existing image cannot be read for the size check, or embedding an image fails
      */
     public void replaceContentControl(WordprocessingMLPackage document, String tag, String html) {
         Objects.requireNonNull(document, "document");
         Objects.requireNonNull(tag, "tag");
         Objects.requireNonNull(html, "html");
-        var control = ContentControls.requireRichText(document.getMainDocumentPart(), tag);
-        var blocks = convertFragment(html, document);
+        ContentControls.requireRichText(document.getMainDocumentPart(), tag);
+        var blocks = Objects.requireNonNull(convertFragment(html, document), "fragment list");
         // docx4j checks the blocks when they are added. Keep the old content until that succeeds.
         var replacement = RunUtils.getObjectFactory().createSdtContentBlock();
         if (blocks.isEmpty()) {
             replacement.getContent().add(RunUtils.getObjectFactory().createP());
         } else {
-            replacement.getContent().addAll(blocks);
+            for (Object block : blocks) {
+                replacement.getContent().add(Objects.requireNonNull(block, "fragment block"));
+            }
         }
+        // An override can rebuild the main document's JAXB tree with XPath.
+        var control = ContentControls.requireRichText(document.getMainDocumentPart(), tag);
         control.setSdtContent(replacement);
         control.getSdtPr().setShowingPlcHdr(false);
     }
