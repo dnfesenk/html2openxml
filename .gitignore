@@ -10,3 +10,6 @@
 
 # Local pull request reviews
 /pr*-review*.md
+
+# Codex (local config)
+/.codex/
