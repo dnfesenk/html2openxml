@@ -232,26 +232,124 @@ class IsolatedHandlerTest {
             var blocks = reopened.getMainDocumentPart().getContent();
             assertEquals(2, blocks.size());
             var table = assertInstanceOf(Tbl.class, XmlUtils.unwrap(blocks.get(1)));
+            var row = assertInstanceOf(Tr.class, XmlUtils.unwrap(table.getContent().get(0)));
+            var cell = assertInstanceOf(Tc.class, XmlUtils.unwrap(row.getContent().get(0)));
             assertAll("existingBinder=" + existingBinder,
                     () -> assertEquals("prefix", TextUtils.getText(blocks.get(0))),
-                    () -> assertEquals("cellEDIT", TextUtils.getText(table)));
-            var live = main.getJAXBNodesViaXPath("//w:p", false);
-            assertEquals(2, live.size());
-            assertEquals("prefix", TextUtils.getText(live.get(0)));
-            assertEquals("cellEDIT", TextUtils.getText(live.get(1)));
+                    () -> assertEquals("cellEDIT", TextUtils.getText(cell)));
+            assertEquals(List.of("prefix", "cellEDIT"), visibleParagraphs(target));
         }
     }
 
+    private static List<String> visibleParagraphs(WordprocessingMLPackage target) {
+        var main = target.getMainDocumentPart();
+        return assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", false))
+                .stream().map(TextUtils::getText).toList();
+    }
+
     @Test
-    void plainCellsPreserveExistingXPathReferences() throws Exception {
-        for (var custom : List.of(converter, new HtmlToOpenXMLConverter() { })) {
-            var target = converter.convert("prefix");
-            var main = target.getMainDocumentPart();
-            var before = main.getJAXBNodesViaXPath("//w:p", false).get(0);
-            custom.convert("<table><tr><td>cell</td></tr></table>", target);
-            queryParagraphs(target);
-            assertSame(before, main.getContent().get(0));
-        }
+    void subclassXPathRestoresEachEnclosingBodyAfterFailureAndRecovery() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var failure = new IllegalArgumentException("cell failure");
+        var inner = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            var visible = visibleParagraphs(pkg);
+            assertEquals(1, visible.size());
+            if (visible.get(0).equals("fail")) throw failure;
+            assertEquals(List.of("inner"), visible);
+            RunUtils.getCurrentParagraph(pkg).getContent().addAll(main.createParagraphOfText("!").getContent());
+        }))) { };
+        String bad = "<table><tr><td>fail<marker></marker></td></tr></table>";
+        String good = "<table><tr><td>inner<marker></marker></td></tr></table>";
+        var outer = new HtmlToOpenXMLConverter(Map.of("nested", handler(pkg -> {
+            assertEquals(List.of("outer"), visibleParagraphs(pkg));
+            var cell = main.getJaxbElement();
+            assertSame(failure, assertThrows(IllegalArgumentException.class, () -> inner.convert(bad, pkg)));
+            assertSame(cell, main.getJaxbElement());
+            assertEquals(List.of("outer"), visibleParagraphs(pkg));
+            inner.convert(good, pkg);
+            assertEquals(List.of("outer", "inner!"), visibleParagraphs(pkg));
+        }))) { };
+
+        queryParagraphs(target);
+        var original = main.getJaxbElement();
+        assertSame(failure, assertThrows(IllegalArgumentException.class, () -> inner.convert(bad, target)));
+        assertSame(original, main.getJaxbElement());
+        assertEquals(List.of("prefix"), visibleParagraphs(target));
+        outer.convert("<table><tr><td>outer<nested></nested>after</td></tr></table>", target);
+        assertEquals(List.of("prefix", "outer", "inner!", "after"), visibleParagraphs(target));
+        inner.convert(good, target);
+        assertEquals(List.of("prefix", "outer", "inner!", "after", "inner!"), visibleParagraphs(target));
+    }
+
+    @Test
+    void subclassXPathIsIsolatedBeforeSuperAndKeepsDirectWritesAfterwards() throws Exception {
+        var target = converter.convert("prefix");
+        queryParagraphs(target);
+        var custom = new HtmlToOpenXMLConverter() {
+            @Override
+            public WordprocessingMLPackage convert(String html, WordprocessingMLPackage pkg) {
+                if (html.startsWith("<table>")) return super.convert(html, pkg);
+                var main = pkg.getMainDocumentPart();
+                main.addParagraphOfText("[");
+                assertEquals(List.of("["), visibleParagraphs(pkg));
+                super.convert(html, pkg);
+                main.addParagraphOfText("]");
+                return pkg;
+            }
+        };
+        custom.convert("<table><tr><td>one</td><td>two</td></tr></table>", target);
+        assertEquals(List.of("prefix", "[one", "]", "[two", "]"), visibleParagraphs(target));
+    }
+
+    @Test
+    void subclassCellXPathPreservesDocumentMetadataAndSectionLayout() throws Exception {
+        var target = twoSections();
+        queryParagraphs(target);
+        var main = target.getMainDocumentPart();
+        var root = main.getJaxbElement();
+        root.setBackground(RunUtils.getObjectFactory().createCTBackground());
+        root.getBackground().setColor("112233");
+        root.setIgnorable("abc");
+        McSourceBindings.set(root, Map.of("abc", "urn:abc"));
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            assertEquals(List.of("cell"), visibleParagraphs(pkg));
+            var cell = main.getJaxbElement();
+            assertEquals("112233", cell.getBackground().getColor());
+            assertEquals(BigInteger.valueOf(4000), cell.getBody().getSectPr().getPgSz().getW());
+            pkg.getDocumentModel().refresh();
+        }))) { };
+
+        custom.convert("<table><tr><td>cell<marker></marker></td></tr></table>", target);
+        assertSame(root, main.getJaxbElement());
+        assertEquals("112233", root.getBackground().getColor());
+        assertEquals("abc", root.getIgnorable());
+        assertEquals("urn:abc", savedDocumentRoot(target).lookupNamespaceURI("abc"));
+        var sections = target.getDocumentModel().getSections();
+        assertEquals(2, sections.size());
+        assertEquals(BigInteger.valueOf(4000), sections.get(0).getSectPr().getPgSz().getW());
+        assertEquals(BigInteger.valueOf(14000), sections.get(1).getSectPr().getPgSz().getW());
+    }
+
+    @Test
+    void plainBuiltInCellsPreserveExistingXPathReferences() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var before = main.getJAXBNodesViaXPath("//w:p", false).get(0);
+        converter.convert("<table><tr><td>cell</td></tr></table>", target);
+        queryParagraphs(target);
+        assertSame(before, main.getContent().get(0));
+    }
+
+    @Test
+    void plainSubclassCellsResetXPathEvenWhenTheyDoNotQuery() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var before = main.getJAXBNodesViaXPath("//w:p", false).get(0);
+        new HtmlToOpenXMLConverter() { }.convert("<table><tr><td>cell</td></tr></table>", target);
+        assertSame(before, main.getContent().get(0));
+        assertEquals(List.of("prefix", "cell"), visibleParagraphs(target));
+        assertNotSame(before, main.getContent().get(0));
     }
 
     @Test

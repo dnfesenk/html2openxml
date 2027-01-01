@@ -123,7 +123,9 @@ public class HtmlToOpenXMLConverter {
      * are no sections, or the default paper width if the page size omits it.
      *
      * <p>Custom handlers inside table cells can reset the docx4j XPath binder.
-     * The next XPath query can rebuild the JAXB tree even with {@code refreshXmlFirst=false}.
+     * Converter subclasses reset it on entry to and exit from each cell, even
+     * when they inherit this method unchanged. The next XPath query can rebuild
+     * the JAXB tree even with {@code refreshXmlFirst=false}.
      * Retrieve the current objects again after querying. If conversion fails,
      * earlier content, package resources and changes to the background or
      * {@code mc:Ignorable} from successful handlers can remain.

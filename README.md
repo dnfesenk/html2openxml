@@ -528,13 +528,19 @@ Discard the package if you need a rollback.
 
 ### XPath queries
 
-Running a custom handler in a fragment or built-in table cell resets the docx4j XPath binder.
-Registering instances of the library's built-in handler classes preserves the binder.
-Subclasses of those handlers count as custom handlers.
-A converter subclass resets it when rendering a table in a fragment and can also
-reset it when a cell handler runs XPath for the first time during `convert`.
-Even with `refreshXmlFirst=false`, the next query can invalidate references obtained
-before conversion. Edits through stale references can be lost.
+The built-in converter preserves the docx4j XPath binder for plain cells and for
+instances of the library's built-in handler classes. Running a custom handler in a
+fragment or cell resets the binder. Subclasses of handlers count as custom handlers.
+
+Starting with the unreleased fix, every `HtmlToOpenXMLConverter` subclass resets the
+binder on entry to and exit from each cell, even if it inherits `convert` unchanged.
+XPath queries inside the cell see only that cell's content. After the cell returns
+or throws, the next query sees the enclosing body again. In 2.3.0, a query with an
+existing binder can edit a preceding paragraph instead of the cell with either
+value of `refreshXmlFirst`.
+
+After a reset, even a query with `refreshXmlFirst=false` can invalidate references
+obtained before conversion. Edits through stale references can be lost.
 
 Running XPath in every callback can rebuild the growing fragment or cell on each call. Total
 query time can grow quadratically with the number of blocks. For frequent reads,

@@ -23,6 +23,10 @@
 
 ### Fixed
 
+- XPath queries during table cell conversion by an `HtmlToOpenXMLConverter`
+  subclass no longer expose preceding paragraphs through an existing docx4j
+  binder. Each cell resets the binder, so retrieve live objects again after
+  the next XPath query.
 - Tables and embedded images use docx4j's default page dimensions when the target
   lacks section settings, including when its main part has no document root yet.
   They respect a body section added after docx4j cached an empty section list and

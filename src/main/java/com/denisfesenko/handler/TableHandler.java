@@ -386,6 +386,9 @@ public class TableHandler implements TagHandler {
             // Keep the original first page dimensions available to nested tables and images.
             if (first != last) body.setSectPr(first == null ? null : XmlUtils.deepCopy(first));
             content.clear();
+            // Clearing the JAXB list leaves docx4j's XPath binder pointing at the enclosing
+            // document. Setting even the same root invalidates it before any override runs.
+            main.setJaxbElement(original);
             converter.convert(html, target);
             if (target.getMainDocumentPart() != main) {
                 throw new IllegalStateException("A handler added or replaced the main document part. Discard the package.");
@@ -400,8 +403,9 @@ public class TableHandler implements TagHandler {
             if (target.getMainDocumentPart() != main) target.setPartShortcut(main, Namespaces.DOCUMENT);
             if (first != last) body.setSectPr(last);
             if (original.getBody() != body) original.setBody(body);
-            if (!main.isUnmarshalled() || main.getJaxbElement() != original) main.setJaxbElement(original);
             ConverterUtils.replaceListContent(content, saved);
+            // Drop any cell binder and restore the root even if XPath rebuilt it or conversion failed.
+            main.setJaxbElement(original);
             // A refresh while the prefix was absent omitted any sections defined in it.
             layout.restoreAfterCallback();
         }
