@@ -1,2 +1,7 @@
 /.idea/
 /target/
+
+# BMAD Method (local install)
+/.claude/skills/bmad*/
+/.claude/skills/bmod-*/
+/skills-lock.json
