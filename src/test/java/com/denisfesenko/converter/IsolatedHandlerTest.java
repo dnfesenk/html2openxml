@@ -304,6 +304,41 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void subclassXPathAfterSuperSeesTheLastParagraphAfterAnEarlierQuery() {
+        assertAll(
+                () -> checkXPathAfterSuper(false, false),
+                () -> checkXPathAfterSuper(false, true),
+                () -> checkXPathAfterSuper(true, false),
+                () -> checkXPathAfterSuper(true, true));
+    }
+
+    private void checkXPathAfterSuper(boolean refresh, boolean queryInHandler) throws Exception {
+        for (boolean existingBinder : List.of(false, true)) {
+            var target = converter.convert("prefix");
+            if (existingBinder) queryParagraphs(target);
+            var main = target.getMainDocumentPart();
+            var marker = handler(pkg -> assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh)));
+            var custom = new HtmlToOpenXMLConverter(Map.of("marker", marker)) {
+                @Override
+                public WordprocessingMLPackage convert(String html, WordprocessingMLPackage pkg) {
+                    if (html.startsWith("<table>")) return super.convert(html, pkg);
+                    main.addParagraphOfText("[");
+                    if (!queryInHandler) assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+                    super.convert(html, pkg);
+                    var visible = assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+                    var last = assertInstanceOf(P.class, visible.get(visible.size() - 1));
+                    last.getContent().addAll(main.createParagraphOfText("!").getContent());
+                    return pkg;
+                }
+            };
+
+            String first = queryInHandler ? "<p>a<marker></marker></p>" : "<p>a</p>";
+            custom.convert("<table><tr><td>" + first + "<p>b</p></td></tr></table>", target);
+            assertEquals(List.of("prefix", "[", "a", "b!"), visibleParagraphs(target));
+        }
+    }
+
+    @Test
     void subclassHandlersQueryTheLatestParagraphInTheSameCell() {
         assertAll(() -> checkRepeatedCellQueries(false), () -> checkRepeatedCellQueries(true));
     }

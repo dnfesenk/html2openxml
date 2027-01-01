@@ -551,9 +551,11 @@ existing binder can edit a preceding paragraph instead of the cell with either
 value of `refreshXmlFirst`.
 
 After a reset, even a query with `refreshXmlFirst=false` can invalidate references
-obtained before conversion. In a `convert` override, fetch paragraphs and runs again
-after `super.convert()` before writing to them. A handler may have rebuilt the tree,
-and edits through stale references can be lost.
+obtained before conversion. In a cell override, `super.convert()` resets the binder
+before returning, so the next query includes paragraphs added during conversion.
+Fetch paragraphs and runs again before writing to them. For direct access, read
+`wordMLPackage.getMainDocumentPart().getContent()` after `super.convert()`.
+Edits through stale references can be lost.
 
 Running XPath in every callback can rebuild the growing fragment or cell on each call. Total
 query time can grow quadratically with the number of blocks. For frequent reads,
@@ -581,10 +583,10 @@ paragraph in place. Replacing it with a copy can include earlier text or hyperli
 
 Repeated queries with `refreshXmlFirst=false` can miss later edits. Calling
 `getJAXBNodesViaXPath` twice with `refreshXmlFirst=true` can throw a `NullPointerException` in JAXB.
-In a cell or fragment, these limitations apply within a single handler. When `convert`
-appends directly to the document outside a table, they also apply across handlers
-because the handlers share the same binder.
-To inspect the latest blocks, iterate over `wordMLPackage.getMainDocumentPart().getContent()` directly.
+These limitations apply between binder resets, including repeated queries in a single
+handler or on the same side of `super.convert()` in a cell override. When `convert`
+appends directly to the document outside a table, handlers and overrides can share
+the same binder across calls. Read the current content list directly to see the latest blocks.
 
 ## Limitations
 

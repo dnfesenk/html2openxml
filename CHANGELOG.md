@@ -57,9 +57,10 @@
 - Each custom cell handler resets the XPath binder. The built-in converter
   preserves it for plain cells and configured built-in handlers. Converter
   subclasses reset it on entry to and exit from every cell, even when they
-  inherit `convert` unchanged. The next XPath query can invalidate earlier
-  JAXB references even with `refreshXmlFirst=false`. In overrides, fetch
-  paragraphs again after `super.convert()`.
+  inherit `convert` unchanged. In a cell override, `super.convert()` resets
+  the binder before returning so the next query sees the latest paragraphs.
+  Fetch current paragraphs again after querying, since even a query with
+  `refreshXmlFirst=false` can invalidate earlier JAXB references.
 - Adding or replacing the main part in a cell now raises `IllegalStateException`.
   Discard the package if this happens. Leaving the root cleared with
   `setJaxbElement(null)` also raises `IllegalStateException`. If a handler throws,

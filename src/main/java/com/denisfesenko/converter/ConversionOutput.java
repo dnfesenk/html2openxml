@@ -67,6 +67,12 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
     public void close() {
         if (isFragment()) wordPackage.setUserData(FRAGMENT_KEY, previousFragment);
         if (detached != null || previous != null) wordPackage.setUserData(KEY, previous);
+        if (detached == null && previous instanceof MainDocumentPart) {
+            // An override resuming after super.convert() must see paragraphs added
+            // since its own XPath query or the last handler's. Never reload a cleared root.
+            var main = (MainDocumentPart) previous;
+            if (main.isUnmarshalled()) main.setJaxbElement(main.getJaxbElement());
+        }
     }
 
     @Override
