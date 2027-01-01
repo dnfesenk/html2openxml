@@ -19,16 +19,23 @@ import org.docx4j.wml.Tbl;
 import org.docx4j.wml.Tc;
 import org.docx4j.wml.Tr;
 import org.jsoup.nodes.Node;
+import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
 
 import javax.xml.namespace.QName;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
+import static com.denisfesenko.converter.DocxTestSupport.roundTrip;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 class ContentControlTest {
+    private static final List<String> CUSTOM_XML_RANGES = List.of("customXmlInsRange", "customXmlDelRange",
+            "customXmlMoveFromRange", "customXmlMoveToRange");
     private final HtmlToOpenXMLConverter converter = new HtmlToOpenXMLConverter();
     private final HtmlToOpenXMLConverter noRendering = new HtmlToOpenXMLConverter() {
         @Override
@@ -312,6 +319,83 @@ class ContentControlTest {
         blocks.set(1, paragraph("<w:permStart w:id='abc'/><w:permEnd w:id='abc'/>"));
         converter.replaceContentControl(document, "target", "filled");
         assertEquals("filled", TextUtils.getText(target));
+    }
+
+    @TestFactory
+    List<DynamicTest> rejectsCrossingCustomXmlRangesBeforeRendering() {
+        var tests = new ArrayList<DynamicTest>();
+        for (String range : CUSTOM_XML_RANGES) {
+            tests.add(dynamicTest(range + " start inside", () -> checkCrossingRange(range, true)));
+            tests.add(dynamicTest(range + " end inside", () -> checkCrossingRange(range, false)));
+        }
+        return tests;
+    }
+
+    private void checkCrossingRange(String range, boolean startInside) throws Exception {
+        var template = WordprocessingMLPackage.createPackage();
+        var target = control("target", "<w:id w:val='17'/><w:showingPlcHdr/>");
+        var start = paragraph("<w:" + range + "Start w:id='7' w:author='A'/>");
+        var end = paragraph("<w:" + range + "End w:id='7'/>");
+        target.getSdtContent().getContent().add(startInside ? start : end);
+        template.getMainDocumentPart().getContent().addAll(startInside ? List.of(target, end) : List.of(start, target));
+
+        var document = roundTrip(template);
+        var before = XmlUtils.marshaltoString(document.getMainDocumentPart().getJaxbElement());
+        assertRejected(document, "target", range + (startInside ? " start" : " end"), "ID 7");
+        assertEquals(before, XmlUtils.marshaltoString(roundTrip(document).getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void customXmlRangesRequireOneMatchingEndPerStartInDocumentOrder() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var target = control("target", "<w:showingPlcHdr/>");
+        document.getMainDocumentPart().getContent().add(target);
+        var blocks = target.getSdtContent().getContent();
+        String start = "<w:customXmlInsRangeStart w:id='7' w:author='A'/>";
+        String end = "<w:customXmlInsRangeEnd w:id='7'/>";
+        blocks.add(paragraph(start + start + end));
+        assertRejected(document, "target", "customXmlInsRange start", "ID 7");
+        blocks.set(1, paragraph(end + start));
+        assertRejected(document, "target", "customXmlInsRange end", "ID 7");
+        blocks.set(1, paragraph(start + "<w:customXmlInsRangeEnd w:id='8'/>"));
+        assertRejected(document, "target", "customXmlInsRange end", "ID 8");
+        blocks.set(1, paragraph(start + "<w:customXmlDelRangeEnd w:id='7'/>"));
+        assertRejected(document, "target", "customXmlDelRange end", "ID 7");
+        blocks.set(1, paragraph("""
+                <w:customXmlMoveFromRangeStart w:id="7" w:author="A"/><w:customXmlMoveToRangeEnd w:id="7"/>
+                """));
+        assertRejected(document, "target", "customXmlMoveToRange end", "ID 7");
+        blocks.set(1, paragraph("<w:moveFromRangeStart w:id='7'/><w:customXmlMoveFromRangeEnd w:id='7'/>"));
+        assertRejected(document, "target", "customXmlMoveFromRange end", "ID 7");
+    }
+
+    @Test
+    void replacesOverlappingCustomXmlRangesAndPreservesOutsideMarkers() throws Exception {
+        var template = WordprocessingMLPackage.createPackage();
+        var target = control("target", "");
+        var starts = new StringBuilder();
+        var ends = new StringBuilder();
+        for (String range : CUSTOM_XML_RANGES) {
+            starts.append("<w:").append(range).append("Start w:id='7' w:author='A'/>");
+            ends.append("<w:").append(range).append("End w:id='7'/>");
+        }
+        var before = paragraph(starts.toString());
+        var after = paragraph(ends.toString());
+        template.getMainDocumentPart().getContent().addAll(List.of(before, target, after));
+        var blocks = target.getSdtContent().getContent();
+        blocks.add(paragraph(starts.toString()));
+        blocks.add(paragraph(starts + "<w:customXmlInsRangeStart w:id='8' w:author='A'/>"));
+        blocks.add(paragraph(ends.toString()));
+        blocks.add(paragraph(ends + "<w:customXmlInsRangeEnd w:id='8'/>"));
+
+        var document = roundTrip(template);
+        converter.replaceContentControl(document, "target", "filled");
+        var body = roundTrip(document).getMainDocumentPart().getContent();
+        assertEquals(3, body.size());
+        assertEquals(XmlUtils.marshaltoString(before), XmlUtils.marshaltoString(body.get(0)));
+        assertEquals("filled", TextUtils.getText(body.get(1)));
+        assertFalse(XmlUtils.marshaltoString(body.get(1)).contains("customXml"));
+        assertEquals(XmlUtils.marshaltoString(after), XmlUtils.marshaltoString(body.get(2)));
     }
 
     @Test
