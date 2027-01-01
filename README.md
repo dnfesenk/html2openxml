@@ -15,7 +15,7 @@ to create Word documents.
 - [Installation](#installation)
 - [Usage](#usage)
 - [Inserting HTML fragments](#inserting-html-fragments)
-- [Filling a Word contract template (unreleased)](examples/contract/)
+- [Filling a Word contract template](examples/contract/)
 - [Inline CSS](#inline-css)
 - [Attribute Validation](#attribute-validation)
 - [Supported HTML Elements](#supported-html-elements)
@@ -53,7 +53,7 @@ For **Maven**, add this dependency to the project's top-level `<dependencies>` i
 <dependency>
   <groupId>com.denisfesenko</groupId>
   <artifactId>html2openxml</artifactId>
-  <version>2.3.0</version>
+  <version>2.4.0</version>
 </dependency>
 ```
 
@@ -65,7 +65,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.denisfesenko:html2openxml:2.3.0'
+    implementation 'com.denisfesenko:html2openxml:2.4.0'
 }
 ```
 
@@ -77,7 +77,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.denisfesenko:html2openxml:2.3.0")
+    implementation("com.denisfesenko:html2openxml:2.4.0")
 }
 ```
 
@@ -146,8 +146,7 @@ a method that declares `throws Docx4JException`.
 ## Inserting HTML fragments
 
 Use `convertFragment` to choose where paragraphs and tables go in an existing
-document. This example requires the **unreleased** API. It inserts two blocks
-between the original paragraphs.
+document. This example inserts two blocks between the original paragraphs.
 
 ```java
 var converter = new HtmlToOpenXMLConverter();
@@ -197,7 +196,7 @@ for the temporary body and document metadata rules.
 clauses and a payment table. It includes a template generator, local HTML files
 and instructions for creating the controls in Word.
 
-The **unreleased** `replaceContentControl(document, tag, html)` method fills one
+The `replaceContentControl(document, tag, html)` method fills one
 Rich Text Content Control directly in the main document body. Use the **Tag** field
 in Word's control properties. Matching includes case and spaces and ignores the
 title (alias). Nested controls, table cells, headers, footers and inline placeholders
@@ -542,12 +541,12 @@ The built-in converter preserves the docx4j XPath binder for plain cells and for
 instances of the library's built-in handler classes. Running a custom handler in a
 fragment or cell resets the binder. Subclasses of handlers count as custom handlers.
 
-Starting with the unreleased fix, every `HtmlToOpenXMLConverter` subclass resets the
+Starting with 2.4.0, every `HtmlToOpenXMLConverter` subclass resets the
 binder on entry to and exit from each cell, even if it inherits `convert` unchanged.
 Each custom handler starts with a fresh view of the current cell, including
 paragraphs added since the previous handler. After the cell returns or throws,
 the next query sees the enclosing body again. In 2.3.0, a query with an
-existing binder can edit a preceding paragraph instead of the cell with either
+existing binder could edit a preceding paragraph instead of the cell with either
 value of `refreshXmlFirst`.
 
 After a reset, even a query with `refreshXmlFirst=false` can invalidate references

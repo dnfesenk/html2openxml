@@ -238,8 +238,8 @@ Stop on any failure. Wait until Maven Central serves the release before merging 
 
 1. On a release branch, set `pom.xml` and all three README dependencies to `X.Y.Z`.
    Update the local JAR path in the [contract example](examples/contract/README.md)
-   to `target/html2openxml-X.Y.Z.jar`. When releasing the template API, update the
-   unreleased labels in both READMEs and the note about the published 2.3.0 JAR.
+   to `target/html2openxml-X.Y.Z.jar`. Review both READMEs for unreleased API labels
+   and references to the previous release.
    **Before tagging**, commit these changes with the changelog heading `## X.Y.Z — YYYY-MM-DD`.
    Use the UTC calendar date on which you create the tag (`date -u +%Y-%m-%d`). The ordinary
    future-date check catches a local date ahead of UTC but misses stale or earlier dates.

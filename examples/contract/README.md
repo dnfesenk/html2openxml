@@ -1,7 +1,6 @@
 # Fill a Word contract with HTML
 
-**Unreleased.** Build this checkout to try `replaceContentControl`. The published
-2.3.0 JAR lacks this API. Use the locally built JAR even if the filenames match.
+This example uses `replaceContentControl`, available since html2openxml 2.4.0.
 
 [FillContract.java](FillContract.java) loads an existing lighting survey agreement,
 fills two Rich Text Content Controls and saves a separate copy. The template owns
@@ -33,7 +32,7 @@ mvn --batch-mode --no-transfer-progress clean verify \
 
 ```sh
 mkdir -p target/contract
-classpath="target/contract:target/html2openxml-2.3.0.jar:$(cat target/runtime-classpath.txt)"
+classpath="target/contract:target/html2openxml-2.4.0.jar:$(cat target/runtime-classpath.txt)"
 javac --release 11 -encoding UTF-8 -cp "$classpath" -d target/contract examples/contract/*.java
 ```
 
@@ -91,8 +90,8 @@ Its `w:sdtContent` contains a `w:p`. An inline `w:sdt` sits inside a `w:p`.
 | --- | --- |
 | `convert(html)` | Creates a new Word document. |
 | `convert(html, document)` | Appends to the main body, after the signatures in this template. |
-| `convertFragment(html, document)` (unreleased) | Returns paragraphs and tables. You choose the insertion point in the same package's main part. |
-| `replaceContentControl(document, tag, html)` (unreleased) | Replaces everything inside one matching control in place. The control remains available for future fills. |
+| `convertFragment(html, document)` | Returns paragraphs and tables. You choose the insertion point in the same package's main part. |
+| `replaceContentControl(document, tag, html)` | Replaces everything inside one matching control in place. The control remains available for future fills. |
 
 Each tag must identify one unlocked, unbound, top-level rich text control.
 Missing, blank or duplicate tags and incompatible types such as plain text
