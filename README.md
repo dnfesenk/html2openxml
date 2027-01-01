@@ -211,8 +211,13 @@ data bindings and other control types. Prepare the template as follows.
   A `w:lock` without a value defaults to unlocked.
 - Keep section breaks outside the target. Keep complex fields intact, including
   their separators. Put both ends of each bookmark, comment range, permission
-  range or tracked move range inside the target or both outside. The converter
-  rejects section breaks and unmatched markers inside the target.
+  range, tracked move range or custom XML revision range inside the target or
+  both outside. The converter rejects section breaks and unmatched markers
+  inside the target. If a revision crosses the boundary, accept or reject
+  the change in Word, or adjust the control to include or exclude it entirely.
+- Keep the source and destination of a tracked move together, both inside or
+  both outside the target. The converter checks each range independently, so
+  it can remove a complete source range while leaving the destination outside.
 - Replacement removes bookmarks inside the target. Keep bookmarks used by
   cross-references or internal links elsewhere in the document outside the
   target so those references continue to work.
