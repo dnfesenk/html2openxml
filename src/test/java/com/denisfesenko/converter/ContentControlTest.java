@@ -9,6 +9,7 @@ import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.FooterPart;
 import org.docx4j.openpackaging.parts.WordprocessingML.HeaderPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
+import org.docx4j.wml.CTMarkup;
 import org.docx4j.wml.Ftr;
 import org.docx4j.wml.Hdr;
 import org.docx4j.wml.P;
@@ -45,15 +46,20 @@ class ContentControlTest {
     };
 
     private static SdtBlock control(String tag, String properties) throws Exception {
+        return control(tag, properties, "");
+    }
+
+    private static SdtBlock control(String tag, String properties, String extraContent) throws Exception {
         return (SdtBlock) XmlUtils.unwrap(XmlUtils.unmarshalString("""
                 <w:sdt xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                       xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
                        xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"
                        xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">
                   <w:sdtPr><w:tag w:val="%s"/>%s</w:sdtPr>
                   <w:sdtEndPr><w:rPr><w:i/></w:rPr></w:sdtEndPr>
-                  <w:sdtContent><w:p><w:r><w:t>original</w:t></w:r></w:p></w:sdtContent>
+                  <w:sdtContent><w:p><w:r><w:t>original</w:t></w:r></w:p>%s</w:sdtContent>
                 </w:sdt>
-                """.formatted(tag, properties), Context.jc, SdtBlock.class));
+                """.formatted(tag, properties, extraContent), Context.jc, SdtBlock.class));
     }
 
     @Test
@@ -321,28 +327,110 @@ class ContentControlTest {
         assertEquals("filled", TextUtils.getText(target));
     }
 
+    private static final String RUBY_TEXT = "<w:p><w:r><w:ruby><w:rt>%s</w:rt><w:rubyBase/></w:ruby></w:r></w:p>";
+    private static final String RUBY_BASE = "<w:p><w:r><w:ruby><w:rt/><w:rubyBase>%s</w:rubyBase></w:ruby></w:r></w:p>";
+    private static final String EQUATION = "<w:p><m:oMath>%s</m:oMath></w:p>";
+
     @TestFactory
     List<DynamicTest> rejectsCrossingCustomXmlRangesBeforeRendering() {
         var tests = new ArrayList<DynamicTest>();
         for (String range : CUSTOM_XML_RANGES) {
-            tests.add(dynamicTest(range + " start inside", () -> checkCrossingRange(range, true)));
-            tests.add(dynamicTest(range + " end inside", () -> checkCrossingRange(range, false)));
+            for (String placement : List.of("<w:p>%s</w:p>", "%s", RUBY_TEXT, RUBY_BASE,
+                    EQUATION.formatted("<m:f><m:num>%s</m:num><m:den/></m:f>"))) {
+                tests.add(crossingRange(range, true, placement));
+                tests.add(crossingRange(range, false, placement));
+            }
         }
         return tests;
     }
 
-    private void checkCrossingRange(String range, boolean startInside) throws Exception {
-        var template = WordprocessingMLPackage.createPackage();
-        var target = control("target", "<w:id w:val='17'/><w:showingPlcHdr/>");
-        var start = paragraph("<w:" + range + "Start w:id='7' w:author='A'/>");
-        var end = paragraph("<w:" + range + "End w:id='7'/>");
-        target.getSdtContent().getContent().add(startInside ? start : end);
-        template.getMainDocumentPart().getContent().addAll(startInside ? List.of(target, end) : List.of(start, target));
+    private DynamicTest crossingRange(String range, boolean startInside, String placement) {
+        String marker = range + (startInside ? " start" : " end");
+        String scenario = marker + " inside " + placement;
+        return dynamicTest(scenario, () -> {
+            var template = WordprocessingMLPackage.createPackage();
+            String start = "<w:" + range + "Start w:id='7' w:author='A'/>";
+            String end = "<w:" + range + "End w:id='7'/>";
+            var target = control("target", "<w:id w:val='17'/><w:showingPlcHdr/>",
+                    placement.formatted(startInside ? start : end));
+            var body = template.getMainDocumentPart().getContent();
+            if (!startInside) body.add(paragraph(start));
+            body.add(target);
+            if (startInside) body.add(paragraph(end));
 
+            var document = roundTrip(template);
+            var before = XmlUtils.marshaltoString(document.getMainDocumentPart().getJaxbElement());
+            assertAll(scenario,
+                    () -> assertTrue(before.contains(range + "Start") && before.contains(range + "End")),
+                    () -> assertRejected(document, "target", marker, "ID 7"),
+                    () -> assertEquals(before, XmlUtils.marshaltoString(
+                            roundTrip(document).getMainDocumentPart().getJaxbElement())));
+        });
+    }
+
+    @TestFactory
+    List<DynamicTest> rejectsCrossingRangesInOtherEquationArguments() {
+        var tests = new ArrayList<DynamicTest>();
+        for (String expression : List.of(
+                "<m:f><m:num/><m:den>%s</m:den></m:f>",
+                "<m:sSup><m:e/><m:sup>%s</m:sup></m:sSup>",
+                "<m:sSub><m:e/><m:sub>%s</m:sub></m:sSub>",
+                "<m:sSubSup><m:e>%s</m:e><m:sub/><m:sup/></m:sSubSup>",
+                "<m:sPre><m:sub>%s</m:sub><m:sup/><m:e/></m:sPre>",
+                "<m:rad><m:deg>%s</m:deg><m:e/></m:rad>",
+                "<m:nary><m:sub/><m:sup/><m:e>%s</m:e></m:nary>",
+                "<m:func><m:fName>%s</m:fName><m:e/></m:func>",
+                "<m:limLow><m:e/><m:lim>%s</m:lim></m:limLow>",
+                "<m:limUpp><m:e/><m:lim>%s</m:lim></m:limUpp>",
+                "<m:acc><m:e>%s</m:e></m:acc>", "<m:bar><m:e>%s</m:e></m:bar>",
+                "<m:box><m:e>%s</m:e></m:box>", "<m:borderBox><m:e>%s</m:e></m:borderBox>",
+                "<m:groupChr><m:e>%s</m:e></m:groupChr>", "<m:phant><m:e>%s</m:e></m:phant>")) {
+            tests.add(crossingRange("customXmlInsRange", true, EQUATION.formatted(expression)));
+        }
+        return tests;
+    }
+
+    @Test
+    void matchesRangesAcrossRubyEquationsAndParagraphsInDocumentOrder() throws Exception {
+        var template = WordprocessingMLPackage.createPackage();
+        var target = control("target", "", RUBY_TEXT.formatted("<w:customXmlInsRangeStart w:id='7' w:author='A'/>")
+                + EQUATION.formatted("""
+                    <m:f><m:num><w:bookmarkStart w:id="8" w:name="fraction"/></m:num>
+                         <m:den><w:bookmarkEnd w:id="8"/></m:den></m:f>
+                    """) + "<w:p><w:customXmlInsRangeEnd w:id='7'/></w:p>");
+        template.getMainDocumentPart().getContent().add(target);
         var document = roundTrip(template);
-        var before = XmlUtils.marshaltoString(document.getMainDocumentPart().getJaxbElement());
-        assertRejected(document, "target", range + (startInside ? " start" : " end"), "ID 7");
-        assertEquals(before, XmlUtils.marshaltoString(roundTrip(document).getMainDocumentPart().getJaxbElement()));
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(roundTrip(document).getMainDocumentPart().getJaxbElement()));
+    }
+
+    @Test
+    void rejectsBookmarkCrossingFromRuby() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var body = document.getMainDocumentPart().getContent();
+        body.add(control("target", "", RUBY_BASE.formatted("<w:bookmarkStart w:id='7' w:name='ruby'/>")));
+        body.add(paragraph("<w:bookmarkEnd w:id='7'/>"));
+        assertRejected(document, "target", "bookmark start", "ID 7", "ruby");
+    }
+
+    @Test
+    void reportsRevisionDetailsWhenAvailable() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        document.getMainDocumentPart().getContent().add(control("target", "", """
+                <w:customXmlDelRangeStart w:id="8" w:author="Alice" w:date="2026-01-02T03:04:05Z"/>
+                """));
+        assertRejected(document, "target", "customXmlDelRange start", "ID 8", "Alice", "2026-01-02T03:04:05Z");
+    }
+
+    @Test
+    void ignoresForeignElementsNamedLikeRevisionMarkers() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        var target = control("target", "");
+        document.getMainDocumentPart().getContent().add(target);
+        var foreign = new JAXBElement<>(new QName("urn:example", "customXmlInsRangeEnd"), CTMarkup.class, new CTMarkup());
+        target.getSdtContent().getContent().add(foreign);
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(target));
     }
 
     @Test

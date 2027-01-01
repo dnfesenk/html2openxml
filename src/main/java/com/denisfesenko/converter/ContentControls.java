@@ -4,6 +4,22 @@ import jakarta.xml.bind.JAXBElement;
 import org.docx4j.TraversalUtil;
 import org.docx4j.XmlUtils;
 import org.docx4j.jaxb.McMode;
+import org.docx4j.math.CTAcc;
+import org.docx4j.math.CTBar;
+import org.docx4j.math.CTBorderBox;
+import org.docx4j.math.CTBox;
+import org.docx4j.math.CTF;
+import org.docx4j.math.CTFunc;
+import org.docx4j.math.CTGroupChr;
+import org.docx4j.math.CTLimLow;
+import org.docx4j.math.CTLimUpp;
+import org.docx4j.math.CTNary;
+import org.docx4j.math.CTPhant;
+import org.docx4j.math.CTRad;
+import org.docx4j.math.CTSPre;
+import org.docx4j.math.CTSSub;
+import org.docx4j.math.CTSSubSup;
+import org.docx4j.math.CTSSup;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.w14.CTSdtCheckbox;
@@ -18,11 +34,13 @@ import org.docx4j.wml.CTMoveBookmark;
 import org.docx4j.wml.CTMoveFromRangeEnd;
 import org.docx4j.wml.CTMoveToRangeEnd;
 import org.docx4j.wml.CTPerm;
+import org.docx4j.wml.CTRuby;
 import org.docx4j.wml.CTSdtComboBox;
 import org.docx4j.wml.CTSdtDate;
 import org.docx4j.wml.CTSdtDocPart;
 import org.docx4j.wml.CTSdtDropDownList;
 import org.docx4j.wml.CTSdtText;
+import org.docx4j.wml.CTTrackChange;
 import org.docx4j.wml.CommentRangeEnd;
 import org.docx4j.wml.CommentRangeStart;
 import org.docx4j.wml.FldChar;
@@ -117,23 +135,24 @@ final class ContentControls {
         private final Ranges<String> permissions = new Ranges<>("permission range");
         private final Ranges<BigInteger> movesFrom = new Ranges<>("moveFromRange");
         private final Ranges<BigInteger> movesTo = new Ranges<>("moveToRange");
-        private final Ranges<BigInteger> customXmlIns = new Ranges<>("customXmlInsRange");
-        private final Ranges<BigInteger> customXmlDel = new Ranges<>("customXmlDelRange");
-        private final Ranges<BigInteger> customXmlMoveFrom = new Ranges<>("customXmlMoveFromRange");
-        private final Ranges<BigInteger> customXmlMoveTo = new Ranges<>("customXmlMoveToRange");
+        private final Map<String, Ranges<BigInteger>> customXmlRanges = new LinkedHashMap<>();
         private int fieldDepth;
 
         ContentCheck(String description) {
             this.description = description;
+            for (String kind : List.of("customXmlInsRange", "customXmlDelRange",
+                    "customXmlMoveFromRange", "customXmlMoveToRange")) {
+                customXmlRanges.put(kind, new Ranges<>(kind));
+            }
         }
 
         void validate(Object content) {
             visit(content);
             if (fieldDepth != 0) throw unmatched("field begin");
-            for (var ranges : List.of(bookmarks, comments, permissions, movesFrom, movesTo,
-                    customXmlIns, customXmlDel, customXmlMoveFrom, customXmlMoveTo)) {
+            for (var ranges : List.of(bookmarks, comments, permissions, movesFrom, movesTo)) {
                 ranges.checkClosed();
             }
+            for (var ranges : customXmlRanges.values()) ranges.checkClosed();
         }
 
         private void visit(Object item) {
@@ -169,30 +188,104 @@ final class ContentControls {
             } else if (value instanceof CTPerm) {
                 permissions.end(((CTPerm) value).getId());
             } else if (item instanceof JAXBElement<?> && value instanceof CTMarkup) {
-                checkCustomXmlRange((JAXBElement<?>) item, ((CTMarkup) value).getId());
+                checkCustomXmlRange((JAXBElement<?>) item, (CTMarkup) value);
             }
 
             // CallbackImpl unwraps children, losing move directions and custom XML revision kinds.
             var children = TraversalUtil.getChildrenImpl(value, McMode.ALL);
             if (children != null) {
                 for (Object child : children) visit(child);
+            } else {
+                visitRubyAndMathArguments(value);
             }
         }
 
-        private void checkCustomXmlRange(JAXBElement<?> marker, BigInteger id) {
+        // TraversalUtil finds lists, but these containers store their children in individual
+        // properties. Follow the XML order so ranges can span arguments and paragraphs.
+        private void visitRubyAndMathArguments(Object value) {
+            if (value instanceof CTRuby) {
+                var node = (CTRuby) value;
+                visit(node.getRt());
+                visit(node.getRubyBase());
+            } else if (value instanceof CTF) {
+                var node = (CTF) value;
+                visit(node.getNum());
+                visit(node.getDen());
+            } else if (value instanceof CTFunc) {
+                var node = (CTFunc) value;
+                visit(node.getFName());
+                visit(node.getE());
+            } else if (value instanceof CTRad) {
+                var node = (CTRad) value;
+                visit(node.getDeg());
+                visit(node.getE());
+            } else if (value instanceof CTNary) {
+                var node = (CTNary) value;
+                visit(node.getSub());
+                visit(node.getSup());
+                visit(node.getE());
+            } else if (value instanceof CTSPre) {
+                var node = (CTSPre) value;
+                visit(node.getSub());
+                visit(node.getSup());
+                visit(node.getE());
+            } else if (value instanceof CTSSub) {
+                var node = (CTSSub) value;
+                visit(node.getE());
+                visit(node.getSub());
+            } else if (value instanceof CTSSup) {
+                var node = (CTSSup) value;
+                visit(node.getE());
+                visit(node.getSup());
+            } else if (value instanceof CTSSubSup) {
+                var node = (CTSSubSup) value;
+                visit(node.getE());
+                visit(node.getSub());
+                visit(node.getSup());
+            } else if (value instanceof CTLimLow) {
+                var node = (CTLimLow) value;
+                visit(node.getE());
+                visit(node.getLim());
+            } else if (value instanceof CTLimUpp) {
+                var node = (CTLimUpp) value;
+                visit(node.getE());
+                visit(node.getLim());
+            } else if (value instanceof CTAcc) {
+                visit(((CTAcc) value).getE());
+            } else if (value instanceof CTBar) {
+                visit(((CTBar) value).getE());
+            } else if (value instanceof CTBorderBox) {
+                visit(((CTBorderBox) value).getE());
+            } else if (value instanceof CTBox) {
+                visit(((CTBox) value).getE());
+            } else if (value instanceof CTGroupChr) {
+                visit(((CTGroupChr) value).getE());
+            } else if (value instanceof CTPhant) {
+                visit(((CTPhant) value).getE());
+            }
+        }
+
+        private void checkCustomXmlRange(JAXBElement<?> marker, CTMarkup value) {
             // All four starts share CTTrackChange (a CTMarkup subclass), and all ends share CTMarkup.
             var name = marker.getName();
             if (!Namespaces.NS_WORD12.equals(name.getNamespaceURI())) return;
-            switch (name.getLocalPart()) {
-                case "customXmlInsRangeStart": customXmlIns.start(id, null); break;
-                case "customXmlInsRangeEnd": customXmlIns.end(id); break;
-                case "customXmlDelRangeStart": customXmlDel.start(id, null); break;
-                case "customXmlDelRangeEnd": customXmlDel.end(id); break;
-                case "customXmlMoveFromRangeStart": customXmlMoveFrom.start(id, null); break;
-                case "customXmlMoveFromRangeEnd": customXmlMoveFrom.end(id); break;
-                case "customXmlMoveToRangeStart": customXmlMoveTo.start(id, null); break;
-                case "customXmlMoveToRangeEnd": customXmlMoveTo.end(id); break;
+            String local = name.getLocalPart();
+            if (local.endsWith("Start")) {
+                var ranges = customXmlRanges.get(local.substring(0, local.length() - "Start".length()));
+                if (ranges != null) ranges.start(value.getId(), revisionDetails(value));
+            } else if (local.endsWith("End")) {
+                var ranges = customXmlRanges.get(local.substring(0, local.length() - "End".length()));
+                if (ranges != null) ranges.end(value.getId());
             }
+        }
+
+        private String revisionDetails(CTMarkup value) {
+            if (!(value instanceof CTTrackChange)) return null;
+            var change = (CTTrackChange) value;
+            var author = change.getAuthor();
+            var date = change.getDate() != null ? change.getDate() : change.getDateUtc();
+            if (date == null) return author;
+            return author == null ? date.toString() : author + ", " + date;
         }
 
         private void startMove(Object item, CTMoveBookmark move) {

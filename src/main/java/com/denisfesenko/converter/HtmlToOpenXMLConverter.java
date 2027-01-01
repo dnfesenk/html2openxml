@@ -214,7 +214,9 @@ public class HtmlToOpenXMLConverter {
      * ({@code sdtLocked}) prevents replacement. A lock with no value defaults to unlocked.
      * Keep section breaks outside the target. Keep the markers of each complex field,
      * bookmark, comment range, permission range, tracked move range or custom XML
-     * revision range together, either inside or outside the target.
+     * revision range together, either inside or outside the target. Keep both
+     * halves of a tracked move on the same side. The converter validates the
+     * source and destination ranges independently.
      * Replacement removes bookmarks inside the target and can break references
      * to them elsewhere in the document.
      *

@@ -9,7 +9,9 @@
   reopens the saved agreement and verifies the replacements and template layout.
 - `HtmlToOpenXMLConverter.replaceContentControl(document, tag, html)` replaces the
   contents of one top-level rich text control in the main document body by its
-  exact Word tag. If rendering fails, the control retains its original content.
+  exact Word tag. It rejects ranges that cross the control boundary, including
+  custom XML insertions, deletions and moves. If rendering fails, the control
+  retains its original content.
 - `HtmlToOpenXMLConverter.convertFragment(html, target)` returns ordered blocks for
   insertion into the target's main document part. Conversion leaves existing body
   content in place and can add package resources even on failure. Fragment handlers'
@@ -23,9 +25,6 @@
 
 ### Fixed
 
-- `replaceContentControl` now rejects custom XML insertion, deletion and move
-  ranges that cross the target boundary. Replacing the control previously
-  left an unmatched revision marker in the saved document.
 - Tables and embedded images use docx4j's default page dimensions when the target
   lacks section settings, including when its main part has no document root yet.
   They respect a body section added after docx4j cached an empty section list and
