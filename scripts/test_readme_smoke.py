@@ -46,13 +46,19 @@ dependencies {
 
 
 @contextmanager
-def smoke_project(build=""):
+def smoke_project(build="", contract_jar="target/lib-2.10.0.jar"):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         (root / "README.md").write_text(
             README + "```java\npublic class Main {}\n```\n"
             "## Inserting HTML fragments\n```java\nvar example = 1;\n```\n", encoding="utf-8")
         (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+        contract = root / "examples/contract"
+        contract.mkdir(parents=True)
+        (contract / "README.md").write_text(
+            '## Build and run\n\n```sh\n'
+            f'classpath="target/contract:{contract_jar}:$(cat target/runtime-classpath.txt)"\n```\n',
+            encoding="utf-8")
         (root / "pom.xml").write_text(
             "<project><groupId>example</groupId><artifactId>lib</artifactId>"
             f"<version>2.10.0</version>{build}</project>", encoding="utf-8")
@@ -718,6 +724,19 @@ class DocxTest(unittest.TestCase):
 
 
 class ArtifactTest(unittest.TestCase):
+    @patch.dict(os.environ, clear=True)
+    def test_contract_classpath_tracks_local_snapshot_instead_of_published_release(self):
+        with smoke_project() as root:
+            pom = root / "pom.xml"
+            pom.write_text(pom.read_text().replace("2.10.0", "2.11.0-SNAPSHOT"), encoding="utf-8")
+            target = root / "target"
+            target.mkdir()
+            (target / "lib-2.11.0-SNAPSHOT.jar").write_bytes(
+                archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
+            (target / "runtime-classpath.txt").touch()
+            with self.assertRaisesRegex(RuntimeError, "examples/contract/README.md.*lib-2.11.0-SNAPSHOT.jar"):
+                main()
+
     @patch("readme_smoke.subprocess.run")
     def test_contract_preserves_template_and_keeps_failed_output(self, run):
         with tempfile.TemporaryDirectory() as directory:
@@ -731,7 +750,7 @@ class ArtifactTest(unittest.TestCase):
                 if command[-2] == "CreateTemplate":
                     template.write_bytes(original)
                 elif command[-2] == "FillContract":
-                    output.write_bytes(original)
+                    output.write_bytes(archive(docx_with_styles()).getvalue())
                     if overwrite:
                         template.write_bytes(b"overwritten")
                 elif command[-2] == "CheckContract":
@@ -741,6 +760,7 @@ class ArtifactTest(unittest.TestCase):
             overwrite = True
             with self.assertRaisesRegex(RuntimeError, "modified template"):
                 run_contract(work, work, ["java"], diagnostic)
+            self.assertEqual(b"overwritten", diagnostic.read_bytes())
             diagnostic.unlink()
             overwrite = False
             with self.assertRaises(subprocess.CalledProcessError):
@@ -873,7 +893,7 @@ class ArtifactTest(unittest.TestCase):
     @patch("readme_smoke.subprocess.run")
     def test_only_keep_current_failed_docx_in_reported_directory(self, run, _check_java):
         build = "<build><directory>out/my build</directory><finalName>custom</finalName></build>"
-        with smoke_project(build) as root, patch("sys.stdout", new_callable=StringIO) as stdout:
+        with smoke_project(build, "out/my build/custom.jar") as root, patch("sys.stdout", new_callable=StringIO) as stdout:
             directory = root / "out/my build"
             directory.mkdir(parents=True)
             diagnostic = directory / "failed-readme-output.docx"

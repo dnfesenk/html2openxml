@@ -85,8 +85,10 @@ try {
 - It compiles and runs the [fragment example](README.md#inserting-html-fragments)
   with the imports from Usage. It checks the DOCX package, the four paragraphs
   in order and the `Heading2` style on the inserted heading.
-- It runs the [contract example](examples/contract/) in a temporary directory and
-  checks that the template file stays unchanged. [CheckContract](scripts/CheckContract.java)
+- It checks the [contract example](examples/contract/) classpath against the local
+  JAR name from the POM, including any `-SNAPSHOT` suffix. It runs the example with
+  a temporary output directory and checks that the template file stays unchanged.
+  [CheckContract](scripts/CheckContract.java)
   reopens both files with docx4j and checks the two controls, HTML content, list,
   table, link and surrounding contract, including the header and footer.
 
@@ -224,6 +226,9 @@ Use a POSIX shell at the repository root. Replace `X.Y.Z` and the JDK path below
 Stop on any failure. Wait until Maven Central serves the release before merging into `main`.
 
 1. On a release branch, set `pom.xml` and all three README dependencies to `X.Y.Z`.
+   Update the local JAR path in the [contract example](examples/contract/README.md)
+   to `target/html2openxml-X.Y.Z.jar`. When releasing the template API, update the
+   unreleased labels in both READMEs and the note about the published 2.3.0 JAR.
    **Before tagging**, commit these changes with the changelog heading `## X.Y.Z — YYYY-MM-DD`.
    Use the UTC calendar date on which you create the tag (`date -u +%Y-%m-%d`). The ordinary
    future-date check catches a local date ahead of UTC but misses stale or earlier dates.
@@ -315,6 +320,8 @@ Stop on any failure. Wait until Maven Central serves the release before merging 
    to confirm that the tagged commit is on `main`.
 7. Create a GitHub release from the existing tag with the corresponding changelog notes.
 8. In a follow-up change, set the POM to the next development version (`X.Y.Z-SNAPSHOT`).
+   Update the [contract example](examples/contract/README.md) classpath to use
+   `target/html2openxml-X.Y.Z-SNAPSHOT.jar` and rerun the smoke check after rebuilding.
    Leave the README dependencies at the published version.
 
 ### Abandoned tags

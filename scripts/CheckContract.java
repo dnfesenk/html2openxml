@@ -4,6 +4,7 @@ import org.docx4j.openpackaging.parts.WordprocessingML.FooterPart;
 import org.docx4j.openpackaging.parts.WordprocessingML.HeaderPart;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
+import org.docx4j.wml.P;
 import org.jsoup.Jsoup;
 import org.w3c.dom.Element;
 
@@ -23,7 +24,15 @@ public class CheckContract {
         var body = one(after, "body");
         require(body.getChildNodes().getLength() == 9, "Expected title, introduction, two controls, signatures and layout");
         require(body.getChildNodes().item(1).getTextContent().startsWith("Effective 3 March"), "Missing introduction");
-        require(body.getChildNodes().item(4).getTextContent().equals("Signatures"), "Missing signature section");
+        var signatures = (Element) body.getChildNodes().item(4);
+        require(signatures.getTextContent().equals("Signatures")
+                && "Heading1".equals(one(signatures, "pStyle").getAttributeNS(NS_WORD12, "val")),
+                "Expected a Signatures heading");
+        for (int index : new int[]{5, 6}) {
+            var row = (P) XmlUtils.unwrap(filled.getContent().get(index));
+            var keepNext = row.getPPr().getKeepNext();
+            require(keepNext != null && keepNext.isVal(), "Signature row must stay with the next paragraph");
+        }
 
         var terms = checkControl(body, 2, "contract_terms", "terms.html");
         var payments = checkControl(body, 3, "payment_schedule", "payments.html");

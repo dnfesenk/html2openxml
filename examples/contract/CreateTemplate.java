@@ -33,9 +33,13 @@ public class CreateTemplate {
         body.add(control(101, "contract_terms", "Service terms", "[Insert service terms]"));
         body.add(control(102, "payment_schedule", "Fees and dates", "[Insert payment schedule]"));
 
-        body.add(paragraph("Signatures", font(TEAL, 14, true), 16, 6));
-        body.add(columns("Northbank Studio Ltd", "Linden Retail Ltd", font(NAVY, 11, true), 0));
-        body.add(columns("____________________________", "____________________________", font(SLATE, 11, false), 18));
+        main.addStyledParagraphOfText("Heading1", "Signatures");
+        var parties = columns("Northbank Studio Ltd", "Linden Retail Ltd", font(NAVY, 11, true), 0);
+        var lines = columns("____________________________", "____________________________", font(SLATE, 11, false), 18);
+        parties.getPPr().setKeepNext(new BooleanDefaultTrue());
+        lines.getPPr().setKeepNext(new BooleanDefaultTrue());
+        body.add(parties);
+        body.add(lines);
         body.add(columns("Director   /   Date", "Operations manager   /   Date", font(SLATE, 9, false), 0));
 
         document.save(Path.of(args[0], "template.docx").toFile());
@@ -43,12 +47,16 @@ public class CreateTemplate {
 
     private static void customizeStyles(MainDocumentPart main) {
         var styles = main.getStyleDefinitionsPart();
+        // Leave Normal's spacing unset so TableGrid can control the spacing in cells.
+        var defaults = styles.getJaxbElement().getDocDefaults().getPPrDefault().getPPr().getSpacing();
+        defaults.setBefore(BigInteger.valueOf(80));
+        defaults.setAfter(BigInteger.valueOf(120));
+
         var normal = styles.getStyleById("Normal");
         normal.setRPr(font(NAVY, 11, false));
         normal.getRPr().setRFonts(new RFonts());
         normal.getRPr().getRFonts().setAscii("Arial");
         normal.getRPr().getRFonts().setHAnsi("Arial");
-        normal.setPPr(spacing(4, 6));
 
         var heading = styles.getStyleById("Heading1");
         heading.setRPr(font(TEAL, 14, true));

@@ -603,9 +603,19 @@ def build_directory(root, pom):
     return Path(os.path.normpath(root / build))
 
 
+def check_contract_classpath(root, jar):
+    readme = (root / "examples/contract/README.md").read_text(encoding="utf-8")
+    assignments = [line for lang, code in fenced_blocks(readme, "Build and run") if lang == "sh"
+                   for line in code.splitlines() if line.startswith("classpath=")]
+    local_jar = Path(os.path.relpath(jar, root)).as_posix()
+    if assignments != [f'classpath="target/contract:{local_jar}:$(cat target/runtime-classpath.txt)"']:
+        raise RuntimeError(f"Update the classpath in examples/contract/README.md to use {local_jar}")
+
+
 def run_contract(root, work, java_command, diagnostic):
     template = work / "template.docx"
     output = work / "contract.docx"
+    original = None
 
     def run(entry):
         subprocess.run([*java_command, entry, str(work)], cwd=root, check=True, timeout=300)
@@ -620,10 +630,10 @@ def run_contract(root, work, java_command, diagnostic):
         read_document(output)
         run("CheckContract")
     except Exception:
-        for path in (output, template):
-            if path.is_file():
-                shutil.copyfile(path, diagnostic)
-                break
+        if template.is_file() and (not output.is_file() or template.read_bytes() != original):
+            shutil.copyfile(template, diagnostic)
+        elif output.is_file():
+            shutil.copyfile(output, diagnostic)
         raise
 
 
@@ -660,6 +670,7 @@ def main(show_build_directory=False):
                        release_tag=os.environ.get("RELEASE_TAG"), tag_date=os.environ.get("RELEASE_TAG_DATE"))
 
     jars = runtime_jars(build / f"{name}.jar", build / "runtime-classpath.txt")
+    check_contract_classpath(root, jars[0])
 
     java_home = os.environ.get("JAVA_HOME")
     java = str(Path(java_home) / "bin" / "java") if java_home else "java"

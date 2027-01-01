@@ -1,7 +1,7 @@
 # Fill a Word contract with HTML
 
 **Unreleased.** Build this checkout to try `replaceContentControl`. The published
-2.3.0 JAR lacks this API, even though the local build still uses that version number.
+2.3.0 JAR lacks this API. Use the locally built JAR even if the filenames match.
 
 [FillContract.java](FillContract.java) loads an existing lighting survey agreement,
 fills two Rich Text Content Controls and saves a separate copy. The template owns
@@ -139,6 +139,7 @@ from the automated tests.
       and **five business days** is bold.
 - [ ] The three milestones fit the page. The fees align on the right and the
       total excluding VAT is **EUR 6,000**.
-- [ ] Both signature lines and roles remain visible below the table, clear of the footer.
+- [ ] The Signatures heading, company names, lines and roles stay together on
+      one page, even when extra clauses push the section onto the next page.
 - [ ] In Word, click each filled block and confirm its Tag in **Developer → Properties**.
       Use a copy for editing tests. Other editors may handle Word controls differently.
