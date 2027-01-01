@@ -14,7 +14,7 @@ import zlib
 
 from readme_smoke import (build_directory, check_bytecode, check_docx, check_fragment_docx, check_installation,
                           check_java, expected_java, fenced_blocks, fragment_source, main, release_version,
-                          runtime_jars, usage_source)
+                          run_contract, runtime_jars, usage_source)
 
 
 CHANGELOG = """## 2.11.0 — Unreleased
@@ -718,6 +718,35 @@ class DocxTest(unittest.TestCase):
 
 
 class ArtifactTest(unittest.TestCase):
+    @patch("readme_smoke.subprocess.run")
+    def test_contract_preserves_template_and_keeps_failed_output(self, run):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            diagnostic = work / "failed.docx"
+            template = work / "template.docx"
+            output = work / "contract.docx"
+            original = archive(DOCX).getvalue()
+
+            def generate(command, **kwargs):
+                if command[-2] == "CreateTemplate":
+                    template.write_bytes(original)
+                elif command[-2] == "FillContract":
+                    output.write_bytes(original)
+                    if overwrite:
+                        template.write_bytes(b"overwritten")
+                elif command[-2] == "CheckContract":
+                    raise subprocess.CalledProcessError(1, command)
+
+            run.side_effect = generate
+            overwrite = True
+            with self.assertRaisesRegex(RuntimeError, "modified template"):
+                run_contract(work, work, ["java"], diagnostic)
+            diagnostic.unlink()
+            overwrite = False
+            with self.assertRaises(subprocess.CalledProcessError):
+                run_contract(work, work, ["java"], diagnostic)
+            self.assertEqual(output.read_bytes(), diagnostic.read_bytes())
+
     def test_class_headers(self):
         header = bytes.fromhex("cafebabe00000037")
         check_bytecode(archive({"A.class": header, "module-info.class": header,
@@ -1204,12 +1233,20 @@ class JavaVersionTest(unittest.TestCase):
             library = target / "lib-2.10.0.jar"
             library.write_bytes(archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
             diagnostic = target / "failed-readme-output.docx"
+
+            def execute(command, **kwargs):
+                if command[-1] == "-version":
+                    banner = 'openjdk version "11"' if command[0] == "java" else "javac 11"
+                    return subprocess.CompletedProcess(command, 0, banner)
+                if command[-2] in ("CreateTemplate", "FillContract"):
+                    filename = "template.docx" if command[-2] == "CreateTemplate" else "contract.docx"
+                    (Path(command[-1]) / filename).write_bytes(archive(DOCX).getvalue())
+
+            run.side_effect = execute
             for env, unchecked in (({}, True), ({"EXPECTED_JAVA": " "}, True), ({"EXPECTED_JAVA": " 11 "}, False)):
                 run.reset_mock()
                 docx.reset_mock()
                 fragment_docx.reset_mock()
-                run.side_effect = [subprocess.CompletedProcess([], 0, 'openjdk version "11"'),
-                                   subprocess.CompletedProcess([], 0, "javac 11"), None, None, None]
                 with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
                     diagnostic.touch()
                     with patch("sys.stderr", StringIO()) as warnings:
@@ -1221,10 +1258,14 @@ class JavaVersionTest(unittest.TestCase):
                     self.assertEqual("with-fragment.docx", fragment_docx.call_args.args[0].name)
                     commands = [call.args[0] for call in run.call_args_list]
                     self.assertEqual([["java", "-version"], ["javac", "-version"]], commands[:2])
-                    compile_cmd, run_cmd, fragment_cmd = commands[2:]
-                    self.assertEqual(["Main.java", "FragmentExample.java"], [Path(p).name for p in compile_cmd[-2:]])
+                    compile_cmd, run_cmd, fragment_cmd, *contract_cmds = commands[2:]
+                    self.assertEqual(["Main.java", "FragmentExample.java", "CreateTemplate.java",
+                                      "FillContract.java", "CheckContract.java"],
+                                     [Path(p).name for p in compile_cmd[-5:]])
                     self.assertEqual(("Main", "FragmentExample"), (run_cmd[-1], fragment_cmd[-1]))
-                    for command in (compile_cmd, run_cmd, fragment_cmd):
+                    self.assertEqual(["CreateTemplate", "FillContract", "CheckContract"],
+                                     [command[-2] for command in contract_cmds])
+                    for command in commands[2:]:
                         classpath = command[command.index("-cp") + 1].split(os.pathsep)
                         self.assertEqual([str(library), str(dependency)], classpath[-2:])
                     summary = self.stdout.getvalue().splitlines()[-1]

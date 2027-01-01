@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify installation coordinates, Java 11 bytecode and DOCX output from both README examples."""
+"""Verify installation coordinates, Java 11 bytecode and DOCX output from the README examples."""
 
 import argparse
 import os
@@ -30,6 +30,8 @@ DIAGNOSTIC = "failed-readme-output.docx"
 
 # Relationship type -> content type and XML root for the example's supporting parts.
 RELATED_PARTS = {
+    OFFICE_REL + "header": (OFFICE_TYPE + "wordprocessingml.header+xml", W + "hdr"),
+    OFFICE_REL + "footer": (OFFICE_TYPE + "wordprocessingml.footer+xml", W + "ftr"),
     OFFICE_REL + "styles": (OFFICE_TYPE + "wordprocessingml.styles+xml", W + "styles"),
     OFFICE_REL + "settings": (OFFICE_TYPE + "wordprocessingml.settings+xml", W + "settings"),
     OFFICE_REL + "numbering": (OFFICE_TYPE + "wordprocessingml.numbering+xml", W + "numbering"),
@@ -601,6 +603,30 @@ def build_directory(root, pom):
     return Path(os.path.normpath(root / build))
 
 
+def run_contract(root, work, java_command, diagnostic):
+    template = work / "template.docx"
+    output = work / "contract.docx"
+
+    def run(entry):
+        subprocess.run([*java_command, entry, str(work)], cwd=root, check=True, timeout=300)
+
+    try:
+        run("CreateTemplate")
+        read_document(template)
+        original = template.read_bytes()
+        run("FillContract")
+        if template.read_bytes() != original:
+            raise RuntimeError("FillContract modified template.docx")
+        read_document(output)
+        run("CheckContract")
+    except Exception:
+        for path in (output, template):
+            if path.is_file():
+                shutil.copyfile(path, diagnostic)
+                break
+        raise
+
+
 def main(show_build_directory=False):
     root = Path(__file__).resolve().parent.parent
     if not show_build_directory:
@@ -647,23 +673,27 @@ def main(show_build_directory=False):
         source.write_text(example, encoding="utf-8")
         fragment_file = work_dir / "FragmentExample.java"
         fragment_file.write_text(fragment, encoding="utf-8")
+        contract = root / "examples" / "contract"
         subprocess.run([javac, "--release", "11", "-encoding", "UTF-8", "-cp", classpath,
-                        "-d", work, str(source), str(fragment_file)], check=True, timeout=300)
+                        "-d", work, str(source), str(fragment_file), str(contract / "CreateTemplate.java"),
+                        str(contract / "FillContract.java"), str(root / "scripts" / "CheckContract.java")],
+                       check=True, timeout=300)
+        java_command = [java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath))]
         for entry, filename, check in (("Main", "output.docx", check_docx),
                                        ("FragmentExample", "with-fragment.docx", check_fragment_docx)):
             output = work_dir / filename
             output.unlink(missing_ok=True)
             try:
-                subprocess.run([java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath)),
-                                entry], cwd=work, check=True, timeout=300)
+                subprocess.run([*java_command, entry], cwd=work, check=True, timeout=300)
                 check(output)
             except Exception:
                 if output.is_file():
                     shutil.copyfile(output, diagnostic)
                 raise
+        run_contract(root, work_dir, java_command, diagnostic)
     note = "" if expected else " (Java version unchecked)"
     print("PASS: installation coordinates and changelog, bytecode <= 55, "
-          f"Java 11 compilation and DOCX content for Usage and fragment insertion{note}")
+          f"Java 11 compilation and DOCX content for Usage, fragment insertion and contract replacement{note}")
 
 
 if __name__ == "__main__":

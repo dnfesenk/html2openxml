@@ -85,6 +85,10 @@ try {
 - It compiles and runs the [fragment example](README.md#inserting-html-fragments)
   with the imports from Usage. It checks the DOCX package, the four paragraphs
   in order and the `Heading2` style on the inserted heading.
+- It runs the [contract example](examples/contract/) in a temporary directory and
+  checks that the template file stays unchanged. [CheckContract](scripts/CheckContract.java)
+  reopens both files with docx4j and checks the two controls, HTML content, list,
+  table, link and surrounding contract, including the header and footer.
 
 ## Continuous integration
 
@@ -105,7 +109,7 @@ For local checks, supply `RELEASE_TAG` and `RELEASE_TAG_DATE` together or leave 
 | Java 17 | JDK 17 | Full suite |
 | Java 25 | JDK 25 | Full suite |
 
-CI compiles both examples with `javac`. It does not exercise the Maven or Gradle launch commands.
+CI compiles all three examples with `javac`. It does not exercise the Maven or Gradle launch commands.
 If execution or DOCX validation fails after the example creates a file, look for
 `failed-readme-output.docx` in the job's test reports artifact. Each smoke run clears
 the default `target/` copy before reading the POM and the configured copy once its
