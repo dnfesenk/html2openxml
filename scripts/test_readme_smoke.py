@@ -12,9 +12,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-from readme_smoke import (build_directory, check_bytecode, check_docx, check_fragment_docx, check_installation,
-                          check_java, expected_java, fenced_blocks, fragment_source, main, release_version,
-                          run_contract, runtime_jars, usage_source)
+from readme_smoke import (build_directory, check_bytecode, check_contract_classpath, check_docx, check_fragment_docx,
+                          check_installation, check_java, expected_java, fenced_blocks, fragment_source, main,
+                          release_version, run_contract, runtime_jars, usage_source)
 
 
 CHANGELOG = """## 2.11.0 — Unreleased
@@ -724,6 +724,20 @@ class DocxTest(unittest.TestCase):
 
 
 class ArtifactTest(unittest.TestCase):
+    def test_contract_readme_errors_identify_the_file_and_required_markup(self):
+        with smoke_project() as root:
+            readme = root / "examples/contract/README.md"
+            valid = readme.read_text(encoding="utf-8")
+            for text, message in (
+                    (valid + "<details>\n", "line 6: raw HTML"),
+                    (valid.replace("Build and run", "Run"), "## Build and run section not found"),
+                    (valid.replace("```sh", "```bash"), "classpath=.*sh fence"),
+                    (valid.replace("classpath=", "  classpath="), "unindented classpath=")):
+                with self.subTest(text=text):
+                    readme.write_text(text, encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, rf"^examples/contract/README\.md.*{message}"):
+                        check_contract_classpath(root, root / "target/lib-2.10.0.jar")
+
     @patch.dict(os.environ, clear=True)
     def test_contract_classpath_tracks_local_snapshot_instead_of_published_release(self):
         with smoke_project() as root:

@@ -122,11 +122,14 @@ starting with `${project.basedir}/` or `${basedir}/`. Avoid artifact glob charac
 
 ## README example conventions
 
-The smoke checker scans all of `README.md` and `CHANGELOG.md` for the same limited
-Markdown subset. It flags common unsupported forms, but it cannot detect every case.
+The smoke checker scans the full text of [README.md](README.md),
+[examples/contract/README.md](examples/contract/README.md) and [CHANGELOG.md](CHANGELOG.md)
+for the same limited Markdown subset. It flags common unsupported forms, but it
+cannot detect every case.
 
-- In the README, use top-level `## Installation`, `## Usage` and `## Inserting HTML fragments`
-  headings. The next `#` or `##` heading ends the section. Use `###` for subsections.
+- In the main README, use top-level `## Installation`, `## Usage` and `## Inserting HTML fragments`
+  headings. In the contract README, keep `## Build and run`. In both READMEs, the next
+  `#` or `##` heading ends the section. Use `###` for subsections.
   Setext headings (underlined with `=` or `-`) are unsupported. The checker only
   flags simple single-line titles.
 - Keep code blocks outside lists and block quotes. Open a fence with at least three
@@ -144,6 +147,14 @@ Markdown subset. It flags common unsupported forms, but it cannot detect every c
 Keep the first Java example under Usage in the default package with a public class
 named `Main`. The first Java block under Inserting HTML fragments runs inside a
 method that declares `throws Docx4JException` and must write `with-fragment.docx`.
+
+In the contract README, put exactly one unindented `classpath=` line in a fenced
+code block labeled `sh` under `## Build and run`. Use this exact form, replacing
+`X.Y.Z` with the local POM version, including any `-SNAPSHOT` suffix.
+
+```sh
+classpath="target/contract:target/html2openxml-X.Y.Z.jar:$(cat target/runtime-classpath.txt)"
+```
 
 Installation must contain exactly three fenced examples.
 
@@ -163,7 +174,7 @@ Use this form on maintenance branches where a higher version has already shipped
 A versioned heading like `## 2.4.0 — Unreleased` also works if it preserves descending
 order and precedes every dated release. Omit leading zeros and future dates.
 
-The README must use the highest dated version in the POM's `X.Y` series. The POM version
+The main README must use the highest dated version in the POM's `X.Y` series. The POM version
 must match it or be a newer `X.Y.Z-SNAPSHOT`. For a new series, the snapshot must follow
 the highest dated release overall and the README must use that release. Only when a newer
 major has shipped can a new minor use the highest lower release of the same major.

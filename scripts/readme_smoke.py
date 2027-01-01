@@ -65,13 +65,12 @@ def starts_html_block(line, paragraph_start):
     return paragraph_start and re.fullmatch(tag, line) is not None
 
 
-def markdown_blocks(text, *, other_headings=False):
+def markdown_blocks(text, *, document, other_headings=False):
     """Yield visible headings and fenced examples, preserving comments inside code."""
     fence = None
     comment = False
     html_block = False
     list_indents = [0]
-    document = "CHANGELOG.md" if other_headings else "README.md"
     # Only check for single-line setext headings at the start of a paragraph.
     paragraph_start = True
     underline = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
@@ -177,11 +176,11 @@ def markdown_blocks(text, *, other_headings=False):
         raise RuntimeError(f"{comment_location}: Unclosed HTML comment")
 
 
-def fenced_blocks(readme, heading):
+def fenced_blocks(readme, heading, *, document="README.md"):
     """Validate the whole README, collecting examples only from the first matching section."""
     active = False
     result = None
-    for kind, label, content in markdown_blocks(readme):
+    for kind, label, content in markdown_blocks(readme, document=document):
         if kind == "heading":
             active = result is None and label == "##" and content == heading
             if active:
@@ -189,7 +188,7 @@ def fenced_blocks(readme, heading):
         elif active:
             result.append((label, content))
     if result is None:
-        raise RuntimeError(f"README {heading} section not found")
+        raise RuntimeError(f"{document}: ## {heading} section not found")
     return result
 
 
@@ -200,7 +199,7 @@ def release_version(changelog, version, tag_date=None):
     previous = None
     seen_standalone = False
     today = datetime.now(timezone.utc).date()
-    for kind, level, title in markdown_blocks(changelog, other_headings=True):
+    for kind, level, title in markdown_blocks(changelog, document="CHANGELOG.md", other_headings=True):
         if kind != "heading":
             continue
         match = re.fullmatch(pattern, title)
@@ -604,12 +603,18 @@ def build_directory(root, pom):
 
 
 def check_contract_classpath(root, jar):
-    readme = (root / "examples/contract/README.md").read_text(encoding="utf-8")
-    assignments = [line for lang, code in fenced_blocks(readme, "Build and run") if lang == "sh"
+    document = "examples/contract/README.md"
+    readme = (root / document).read_text(encoding="utf-8")
+    blocks = fenced_blocks(readme, "Build and run", document=document)
+    assignments = [line for lang, code in blocks if lang == "sh"
                    for line in code.splitlines() if line.startswith("classpath=")]
+    if len(assignments) != 1:
+        raise RuntimeError(f"{document}: Expected exactly one unindented classpath= line "
+                           "in an sh fence under ## Build and run")
     local_jar = Path(os.path.relpath(jar, root)).as_posix()
-    if assignments != [f'classpath="target/contract:{local_jar}:$(cat target/runtime-classpath.txt)"']:
-        raise RuntimeError(f"Update the classpath in examples/contract/README.md to use {local_jar}")
+    expected = f'classpath="target/contract:{local_jar}:$(cat target/runtime-classpath.txt)"'
+    if assignments[0] != expected:
+        raise RuntimeError(f"{document}: Expected this exact line under ## Build and run: {expected}")
 
 
 def run_contract(root, work, java_command, diagnostic):
