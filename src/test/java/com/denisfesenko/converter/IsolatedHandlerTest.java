@@ -15,6 +15,7 @@ import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.Body;
+import org.docx4j.wml.CTBackground;
 import org.docx4j.wml.Drawing;
 import org.docx4j.wml.JcEnumeration;
 import org.docx4j.wml.P;
@@ -1455,18 +1456,26 @@ class IsolatedHandlerTest {
 
     @Test
     void cellHandlerCanChangeEachBackgroundThemeAttributeIndependently() throws Exception {
-        var target = converter.convert("prefix");
-        var root = target.getMainDocumentPart().getJaxbElement();
-        root.setBackground(RunUtils.getObjectFactory().createCTBackground());
-        withMarker(pkg -> pkg.getMainDocumentPart().getJaxbElement().getBackground().setThemeColor(STThemeColor.ACCENT_1))
-                .convert(MARKER_TABLE, target);
-        assertEquals(STThemeColor.ACCENT_1, root.getBackground().getThemeColor());
-        withMarker(pkg -> pkg.getMainDocumentPart().getJaxbElement().getBackground().setThemeTint("80"))
-                .convert(MARKER_TABLE, target);
-        assertEquals("80", root.getBackground().getThemeTint());
-        withMarker(pkg -> pkg.getMainDocumentPart().getJaxbElement().getBackground().setThemeShade("20"))
-                .convert(MARKER_TABLE, target);
-        assertEquals("20", root.getBackground().getThemeShade());
+        for (boolean subclass : List.of(false, true)) {
+            var target = converter.convert("prefix");
+            var root = target.getMainDocumentPart().getJaxbElement();
+            root.setBackground(RunUtils.getObjectFactory().createCTBackground());
+            editBackground(target, subclass, bg -> bg.setThemeColor(STThemeColor.ACCENT_1));
+            assertEquals(STThemeColor.ACCENT_1, root.getBackground().getThemeColor());
+            editBackground(target, subclass, bg -> bg.setThemeTint("80"));
+            assertEquals("80", root.getBackground().getThemeTint());
+            editBackground(target, subclass, bg -> bg.setThemeShade("20"));
+            assertEquals("20", root.getBackground().getThemeShade());
+        }
+    }
+
+    private static void editBackground(WordprocessingMLPackage target, boolean subclass, Consumer<CTBackground> edit) {
+        var handlers = Map.of("marker", handler(pkg -> {
+            if (subclass) queryParagraphs(pkg);
+            edit.accept(pkg.getMainDocumentPart().getJaxbElement().getBackground());
+        }));
+        var custom = subclass ? new HtmlToOpenXMLConverter(handlers) { } : new HtmlToOpenXMLConverter(handlers);
+        custom.convert(MARKER_TABLE, target);
     }
 
     @Test

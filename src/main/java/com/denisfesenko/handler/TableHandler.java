@@ -404,7 +404,7 @@ public class TableHandler implements TagHandler {
             if (current != original) {
                 // XPath can rebuild the root. Carry successful metadata edits back without
                 // replacing the enclosing body or its section settings.
-                if (!Objects.equals(backgroundXml(original.getBackground()), backgroundXml(current.getBackground()))) {
+                if (!sameBackground(original.getBackground(), current.getBackground())) {
                     original.setBackground(current.getBackground());
                     if (original.getBackground() != null) original.getBackground().setParent(original);
                 }
@@ -424,10 +424,21 @@ public class TableHandler implements TagHandler {
         }
     }
 
-    // JAXB rebuilds pictures as well as the background itself. Compare only the
-    // background XML so a read-only query leaves the caller's object attached.
+    // As in ConversionOutput, compare colors directly. Picture elements use
+    // identity equality, so compare their XML without serializing the body.
+    private static boolean sameBackground(CTBackground left, CTBackground right) {
+        if (left == right) return true;
+        if (left == null || right == null) return false;
+        if (!left.getAnyAndAny().isEmpty() || !right.getAnyAndAny().isEmpty()) {
+            return backgroundXml(left).equals(backgroundXml(right));
+        }
+        return Objects.equals(left.getColor(), right.getColor())
+                && left.getThemeColor() == right.getThemeColor()
+                && Objects.equals(left.getThemeTint(), right.getThemeTint())
+                && Objects.equals(left.getThemeShade(), right.getThemeShade());
+    }
+
     private static String backgroundXml(CTBackground background) {
-        if (background == null) return null;
         var document = RunUtils.getObjectFactory().createDocument();
         document.setBackground(background);
         return XmlUtils.marshaltoString(document);
