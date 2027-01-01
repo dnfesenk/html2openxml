@@ -7,3 +7,6 @@
 /skills-lock.json
 /_bmad/
 /_bmad-output/
+
+# Local pull request reviews
+/pr*-review*.md
