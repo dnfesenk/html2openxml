@@ -26,7 +26,6 @@ import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.util.AbstractList;
@@ -37,6 +36,9 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static com.denisfesenko.converter.DocxTestSupport.assertImage;
+import static com.denisfesenko.converter.DocxTestSupport.roundTrip;
+import static com.denisfesenko.converter.DocxTestSupport.smallPng;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConversionOutputTest {
@@ -234,12 +236,6 @@ class ConversionOutputTest {
         }
     }
 
-    private static byte[] smallPng() throws Exception {
-        var bytes = new ByteArrayOutputStream();
-        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
-        return bytes.toByteArray();
-    }
-
     @Test
     void tablesAndImagesUseDefaultDimensionsWithoutAddingSections() throws Exception {
         for (var renderer : List.of(converter, new HtmlToOpenXMLConverter() { })) {
@@ -426,22 +422,6 @@ class ConversionOutputTest {
         assertNotEquals(prefix.getPPr().getNumPr().getNumId().getVal(), assertFragment(first.getContent(), "cell", main));
         var second = (Tc) XmlUtils.unwrap(row.getContent().get(1));
         assertImage(reopened, second.getContent().get(0), png.toByteArray());
-    }
-
-    private static WordprocessingMLPackage roundTrip(WordprocessingMLPackage target) throws Exception {
-        var saved = new ByteArrayOutputStream();
-        target.save(saved);
-        return WordprocessingMLPackage.load(new ByteArrayInputStream(saved.toByteArray()));
-    }
-
-    private static void assertImage(WordprocessingMLPackage reopened, Object block, byte[] expected) {
-        var run = (R) ((P) block).getContent().get(0);
-        var drawing = (Drawing) XmlUtils.unwrap(run.getContent().get(0));
-        var inline = (Inline) drawing.getAnchorOrInline().get(0);
-        var id = inline.getGraphic().getGraphicData().getPic().getBlipFill().getBlip().getEmbed();
-        var relationship = reopened.getMainDocumentPart().getRelationshipsPart().getRelationshipByID(id);
-        assertEquals(Namespaces.IMAGE, relationship.getType());
-        assertArrayEquals(expected, BinaryPartAbstractImage.getImage(reopened, inline.getGraphic()));
     }
 
     @Test
