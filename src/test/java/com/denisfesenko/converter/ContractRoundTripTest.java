@@ -92,6 +92,7 @@ class ContractRoundTripTest {
         styles.add(paragraphStyle("Signataires", "Signatures des parties", "305D4F"));
         // Keep the built-in name "heading 1" so the converter must resolve the localized ID by name.
         main.getStyleDefinitionsPart().getStyleById("Heading1").setStyleId("Titre1");
+        main.getStyleDefinitionsPart().getStyleById("Heading1Char").getLink().setVal("Titre1");
 
         main.addStyledParagraphOfText("Preambule", "Contrat C-042 entre le Client et le Prestataire.");
         main.getContent().add(newControl(101, TERMS, "Conditions", main.createParagraphOfText("Prestations à préciser.")));
