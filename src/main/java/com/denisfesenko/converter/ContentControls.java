@@ -53,12 +53,14 @@ import org.docx4j.wml.SdtElement;
 import org.docx4j.wml.SdtPr;
 import org.docx4j.wml.Tag;
 
+import javax.xml.datatype.XMLGregorianCalendar;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.StringJoiner;
 
 final class ContentControls {
     private ContentControls() {}
@@ -200,56 +202,46 @@ final class ContentControls {
             }
         }
 
+        private void visitAll(Object... items) {
+            for (Object item : items) visit(item);
+        }
+
         // TraversalUtil finds lists, but these containers store their children in individual
         // properties. Follow the XML order so ranges can span arguments and paragraphs.
         private void visitRubyAndMathArguments(Object value) {
             if (value instanceof CTRuby) {
                 var node = (CTRuby) value;
-                visit(node.getRt());
-                visit(node.getRubyBase());
+                visitAll(node.getRt(), node.getRubyBase());
             } else if (value instanceof CTF) {
                 var node = (CTF) value;
-                visit(node.getNum());
-                visit(node.getDen());
+                visitAll(node.getNum(), node.getDen());
             } else if (value instanceof CTFunc) {
                 var node = (CTFunc) value;
-                visit(node.getFName());
-                visit(node.getE());
+                visitAll(node.getFName(), node.getE());
             } else if (value instanceof CTRad) {
                 var node = (CTRad) value;
-                visit(node.getDeg());
-                visit(node.getE());
+                visitAll(node.getDeg(), node.getE());
             } else if (value instanceof CTNary) {
                 var node = (CTNary) value;
-                visit(node.getSub());
-                visit(node.getSup());
-                visit(node.getE());
+                visitAll(node.getSub(), node.getSup(), node.getE());
             } else if (value instanceof CTSPre) {
                 var node = (CTSPre) value;
-                visit(node.getSub());
-                visit(node.getSup());
-                visit(node.getE());
+                visitAll(node.getSub(), node.getSup(), node.getE());
             } else if (value instanceof CTSSub) {
                 var node = (CTSSub) value;
-                visit(node.getE());
-                visit(node.getSub());
+                visitAll(node.getE(), node.getSub());
             } else if (value instanceof CTSSup) {
                 var node = (CTSSup) value;
-                visit(node.getE());
-                visit(node.getSup());
+                visitAll(node.getE(), node.getSup());
             } else if (value instanceof CTSSubSup) {
                 var node = (CTSSubSup) value;
-                visit(node.getE());
-                visit(node.getSub());
-                visit(node.getSup());
+                visitAll(node.getE(), node.getSub(), node.getSup());
             } else if (value instanceof CTLimLow) {
                 var node = (CTLimLow) value;
-                visit(node.getE());
-                visit(node.getLim());
+                visitAll(node.getE(), node.getLim());
             } else if (value instanceof CTLimUpp) {
                 var node = (CTLimUpp) value;
-                visit(node.getE());
-                visit(node.getLim());
+                visitAll(node.getE(), node.getLim());
             } else if (value instanceof CTAcc) {
                 visit(((CTAcc) value).getE());
             } else if (value instanceof CTBar) {
@@ -282,18 +274,25 @@ final class ContentControls {
         private String revisionDetails(CTMarkup value) {
             if (!(value instanceof CTTrackChange)) return null;
             var change = (CTTrackChange) value;
-            var author = change.getAuthor();
             var date = change.getDate() != null ? change.getDate() : change.getDateUtc();
-            if (date == null) return author;
-            return author == null ? date.toString() : author + ", " + date;
+            return revisionDetails(null, change.getAuthor(), date);
+        }
+
+        private String revisionDetails(String name, String author, XMLGregorianCalendar date) {
+            var details = new StringJoiner(", ");
+            if (name != null && !name.isBlank()) details.add(name);
+            if (author != null && !author.isBlank()) details.add(author);
+            if (date != null) details.add(date.toString());
+            return details.toString();
         }
 
         private void startMove(Object item, CTMoveBookmark move) {
             String name = item instanceof JAXBElement<?> ? ((JAXBElement<?>) item).getName().getLocalPart() : "";
+            var details = revisionDetails(move.getName(), move.getAuthor(), move.getDate());
             if ("moveFromRangeStart".equals(name)) {
-                movesFrom.start(move.getId(), move.getName());
+                movesFrom.start(move.getId(), details);
             } else if ("moveToRangeStart".equals(name)) {
-                movesTo.start(move.getId(), move.getName());
+                movesTo.start(move.getId(), details);
             } else {
                 throw new IllegalArgumentException(description + " contains a move start without a direction (ID "
                         + move.getId() + ")");

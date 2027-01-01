@@ -373,14 +373,26 @@ class ContentControlTest {
         var tests = new ArrayList<DynamicTest>();
         for (String expression : List.of(
                 "<m:f><m:num/><m:den>%s</m:den></m:f>",
+                "<m:sSup><m:e>%s</m:e><m:sup/></m:sSup>",
                 "<m:sSup><m:e/><m:sup>%s</m:sup></m:sSup>",
+                "<m:sSub><m:e>%s</m:e><m:sub/></m:sSub>",
                 "<m:sSub><m:e/><m:sub>%s</m:sub></m:sSub>",
                 "<m:sSubSup><m:e>%s</m:e><m:sub/><m:sup/></m:sSubSup>",
+                "<m:sSubSup><m:e/><m:sub>%s</m:sub><m:sup/></m:sSubSup>",
+                "<m:sSubSup><m:e/><m:sub/><m:sup>%s</m:sup></m:sSubSup>",
                 "<m:sPre><m:sub>%s</m:sub><m:sup/><m:e/></m:sPre>",
+                "<m:sPre><m:sub/><m:sup>%s</m:sup><m:e/></m:sPre>",
+                "<m:sPre><m:sub/><m:sup/><m:e>%s</m:e></m:sPre>",
                 "<m:rad><m:deg>%s</m:deg><m:e/></m:rad>",
+                "<m:rad><m:deg/><m:e>%s</m:e></m:rad>",
+                "<m:nary><m:sub>%s</m:sub><m:sup/><m:e/></m:nary>",
+                "<m:nary><m:sub/><m:sup>%s</m:sup><m:e/></m:nary>",
                 "<m:nary><m:sub/><m:sup/><m:e>%s</m:e></m:nary>",
                 "<m:func><m:fName>%s</m:fName><m:e/></m:func>",
+                "<m:func><m:fName/><m:e>%s</m:e></m:func>",
+                "<m:limLow><m:e>%s</m:e><m:lim/></m:limLow>",
                 "<m:limLow><m:e/><m:lim>%s</m:lim></m:limLow>",
+                "<m:limUpp><m:e>%s</m:e><m:lim/></m:limUpp>",
                 "<m:limUpp><m:e/><m:lim>%s</m:lim></m:limUpp>",
                 "<m:acc><m:e>%s</m:e></m:acc>", "<m:bar><m:e>%s</m:e></m:bar>",
                 "<m:box><m:e>%s</m:e></m:box>", "<m:borderBox><m:e>%s</m:e></m:borderBox>",
@@ -388,6 +400,20 @@ class ContentControlTest {
             tests.add(crossingRange("customXmlInsRange", true, EQUATION.formatted(expression)));
         }
         return tests;
+    }
+
+    @Test
+    void acceptsRangeStartingInRubyTextAndEndingInItsBase() throws Exception {
+        var template = WordprocessingMLPackage.createPackage();
+        template.getMainDocumentPart().getContent().add(control("target", "", """
+                <w:p><w:r><w:ruby>
+                  <w:rt><w:customXmlInsRangeStart w:id="7" w:author="A"/></w:rt>
+                  <w:rubyBase><w:customXmlInsRangeEnd w:id="7"/></w:rubyBase>
+                </w:ruby></w:r></w:p>
+                """));
+        var document = roundTrip(template);
+        converter.replaceContentControl(document, "target", "filled");
+        assertEquals("filled", TextUtils.getText(roundTrip(document).getMainDocumentPart().getJaxbElement()));
     }
 
     @Test
@@ -420,6 +446,27 @@ class ContentControlTest {
                 <w:customXmlDelRangeStart w:id="8" w:author="Alice" w:date="2026-01-02T03:04:05Z"/>
                 """));
         assertRejected(document, "target", "customXmlDelRange start", "ID 8", "Alice", "2026-01-02T03:04:05Z");
+    }
+
+    @Test
+    void reportsUtcRevisionDateWithoutAnEmptyAuthorField() throws Exception {
+        var document = WordprocessingMLPackage.createPackage();
+        document.getMainDocumentPart().getContent().add(control("target", "", """
+                <w:customXmlInsRangeStart xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du"
+                    w:id="7" w:author="" w16du:dateUtc="2026-01-02T05:04:05Z"/>
+                """));
+        assertRejected(document, "target", "customXmlInsRange start (ID 7, 2026-01-02T05:04:05Z)");
+    }
+
+    @Test
+    void reportsMoveNameAuthorAndDateForUnmatchedMoveStarts() throws Exception {
+        for (String range : List.of("moveFromRange", "moveToRange")) {
+            var document = WordprocessingMLPackage.createPackage();
+            document.getMainDocumentPart().getContent().add(control("target", "", """
+                    <w:%sStart w:id="9" w:name="move1" w:author="Alice" w:date="2026-01-02T03:04:05Z"/>
+                    """.formatted(range)));
+            assertRejected(document, "target", range + " start (ID 9, move1, Alice, 2026-01-02T03:04:05Z)");
+        }
     }
 
     @Test
