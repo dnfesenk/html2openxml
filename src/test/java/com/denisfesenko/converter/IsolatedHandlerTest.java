@@ -197,6 +197,52 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void subclassCellXPathEditsOnlyTheCellWithoutRefresh() throws Exception {
+        checkSubclassCellXPath(false);
+    }
+
+    @Test
+    void subclassCellXPathEditsOnlyTheCellWithRefresh() throws Exception {
+        checkSubclassCellXPath(true);
+    }
+
+    private void checkSubclassCellXPath(boolean refresh) throws Exception {
+        for (boolean existingBinder : List.of(false, true)) {
+            var target = converter.convert("prefix");
+            var main = target.getMainDocumentPart();
+            if (existingBinder) queryParagraphs(target);
+            var original = main.getJaxbElement();
+            var body = original.getBody();
+            var prefix = main.getContent().get(0);
+            var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+                var visible = assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+                assertEquals(1, visible.size());
+                var paragraph = assertInstanceOf(P.class, visible.get(0));
+                paragraph.getContent().addAll(main.createParagraphOfText("EDIT").getContent());
+            }))) { };
+
+            custom.convert("<table><tr><td>cell<marker></marker></td></tr></table>", target);
+
+            assertSame(original, main.getJaxbElement());
+            assertSame(body, original.getBody());
+            assertSame(prefix, main.getContent().get(0));
+            var saved = new ByteArrayOutputStream();
+            target.save(saved);
+            var reopened = WordprocessingMLPackage.load(new ByteArrayInputStream(saved.toByteArray()));
+            var blocks = reopened.getMainDocumentPart().getContent();
+            assertEquals(2, blocks.size());
+            var table = assertInstanceOf(Tbl.class, XmlUtils.unwrap(blocks.get(1)));
+            assertAll("existingBinder=" + existingBinder,
+                    () -> assertEquals("prefix", TextUtils.getText(blocks.get(0))),
+                    () -> assertEquals("cellEDIT", TextUtils.getText(table)));
+            var live = main.getJAXBNodesViaXPath("//w:p", false);
+            assertEquals(2, live.size());
+            assertEquals("prefix", TextUtils.getText(live.get(0)));
+            assertEquals("cellEDIT", TextUtils.getText(live.get(1)));
+        }
+    }
+
+    @Test
     void plainCellsPreserveExistingXPathReferences() throws Exception {
         for (var custom : List.of(converter, new HtmlToOpenXMLConverter() { })) {
             var target = converter.convert("prefix");
