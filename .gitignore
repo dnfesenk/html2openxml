@@ -9,7 +9,8 @@
 /_bmad-output/
 
 # Local pull request reviews
-/pr*-review*.md
+/pr[0-9]*-review.md
+/pr[0-9]*-review-v[0-9]*.md
 
 # Codex (local config)
 /.codex/

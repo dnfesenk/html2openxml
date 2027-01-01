@@ -32,16 +32,6 @@ Library code targets Java 11, tests target Java 17. The roadmap lives in GitHub 
   Plain `mvn clean verify` deletes `target/runtime-classpath.txt`, which the script needs.
 - Run the smoke check on JDK 11 with `EXPECTED_JAVA=11`. Without the variable the Java version goes unchecked.
 
-## Reviewing
-
-- Write pull request review results to `pr<number>-review.md` in the repository root, in English. Write each later
-  round to a new file (`-v2`, `-v3`) and keep the earlier ones. Never commit these files.
-- Start with the PR link, branch, head commit and review method, then a summary that says whether it is ready to merge.
-- In later rounds, state next whether each finding from the previous round is fixed.
-- Group findings by lens with IDs such as `A1`, `E1` and `V1`. Give each a `file:line`, the problem, how it was
-  reproduced or confirmed, and a fix. Do not pad the list; say when a lens found nothing.
-- End with the checks that were run and the findings as JSON. Use existing `pr*-review*.md` files as a model.
-
 ## Conventions that differ from defaults
 
 - Put pending changelog entries under a single `## Unreleased` heading above all dated releases. Create it if
