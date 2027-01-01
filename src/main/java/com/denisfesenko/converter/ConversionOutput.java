@@ -1,5 +1,6 @@
 package com.denisfesenko.converter;
 
+import com.denisfesenko.internal.BackgroundSnapshot;
 import com.denisfesenko.internal.SectionLayout;
 import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
@@ -9,12 +10,10 @@ import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.Body;
-import org.docx4j.wml.CTBackground;
 import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
 import org.docx4j.wml.Tc;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -172,7 +171,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
                 && !(wordPackage.getUserData(FRAGMENT_KEY) instanceof ConversionOutput);
         var ignorable = original.getIgnorable();
         var bindings = McSourceBindings.of(original);
-        var background = commitMetadata ? backgroundValues(original.getBackground()) : null;
+        var background = commitMetadata ? new BackgroundSnapshot(original) : null;
         temporary.setIgnorable(ignorable);
         if (bindings != null) McSourceBindings.set(temporary, bindings);
         if (original.getBackground() != null) temporary.setBackground(XmlUtils.deepCopy(original.getBackground()));
@@ -197,10 +196,7 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
                     original.setIgnorable(current.getIgnorable());
                     McSourceBindings.set(original, currentBindings);
                 }
-                if (!Objects.equals(background, backgroundValues(current.getBackground()))) {
-                    original.setBackground(current.getBackground());
-                    if (original.getBackground() != null) original.getBackground().setParent(original);
-                }
+                background.applyChangesFrom(current);
             }
         } finally {
             wordPackage.setUserData(KEY, this);
@@ -211,19 +207,6 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
             detached.setSectPr(null);
             layout.restoreAfterCallback();
         }
-    }
-
-    // Picture elements have identity equality and can be edited in place. Snapshot their
-    // XML without serializing the body or paying that cost for plain color backgrounds.
-    private static List<?> backgroundValues(CTBackground background) {
-        if (background == null) return null;
-        if (!background.getAnyAndAny().isEmpty()) {
-            var document = RunUtils.getObjectFactory().createDocument();
-            document.setBackground(background);
-            return List.of(XmlUtils.marshaltoString(document));
-        }
-        return Arrays.asList(background.getColor(), background.getThemeColor(), background.getThemeTint(),
-                background.getThemeShade());
     }
 
     private void checkHandlerDocument(MainDocumentPart main) {

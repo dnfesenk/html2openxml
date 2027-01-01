@@ -2,6 +2,7 @@ package com.denisfesenko.handler;
 
 import com.denisfesenko.converter.HtmlToOpenXMLConverter;
 import com.denisfesenko.core.TagHandler;
+import com.denisfesenko.internal.BackgroundSnapshot;
 import com.denisfesenko.internal.SectionLayout;
 import com.denisfesenko.util.CellWrapper;
 import com.denisfesenko.util.Constants;
@@ -12,7 +13,6 @@ import org.docx4j.jaxb.McSourceBindings;
 import org.docx4j.model.table.TblFactory;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
-import org.docx4j.wml.CTBackground;
 import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
 import org.docx4j.wml.Tbl;
@@ -404,10 +404,7 @@ public class TableHandler implements TagHandler {
             if (current != original) {
                 // XPath can rebuild the root. Carry successful metadata edits back without
                 // replacing the enclosing body or its section settings.
-                if (!sameBackground(original.getBackground(), current.getBackground())) {
-                    original.setBackground(current.getBackground());
-                    if (original.getBackground() != null) original.getBackground().setParent(original);
-                }
+                new BackgroundSnapshot(original).applyChangesFrom(current);
                 original.setIgnorable(current.getIgnorable());
                 McSourceBindings.set(original, McSourceBindings.of(current));
             }
@@ -422,26 +419,6 @@ public class TableHandler implements TagHandler {
             // A refresh while the prefix was absent omitted any sections defined in it.
             layout.restoreAfterCallback();
         }
-    }
-
-    // As in ConversionOutput, compare colors directly. Picture elements use
-    // identity equality, so compare their XML without serializing the body.
-    private static boolean sameBackground(CTBackground left, CTBackground right) {
-        if (left == right) return true;
-        if (left == null || right == null) return false;
-        if (!left.getAnyAndAny().isEmpty() || !right.getAnyAndAny().isEmpty()) {
-            return backgroundXml(left).equals(backgroundXml(right));
-        }
-        return Objects.equals(left.getColor(), right.getColor())
-                && left.getThemeColor() == right.getThemeColor()
-                && Objects.equals(left.getThemeTint(), right.getThemeTint())
-                && Objects.equals(left.getThemeShade(), right.getThemeShade());
-    }
-
-    private static String backgroundXml(CTBackground background) {
-        var document = RunUtils.getObjectFactory().createDocument();
-        document.setBackground(background);
-        return XmlUtils.marshaltoString(document);
     }
 
     private BigInteger getTableWidthFromStyle(String style) {
