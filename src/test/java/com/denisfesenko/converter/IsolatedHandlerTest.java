@@ -15,6 +15,7 @@ import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.Body;
+import org.docx4j.wml.CTBackground;
 import org.docx4j.wml.Drawing;
 import org.docx4j.wml.JcEnumeration;
 import org.docx4j.wml.P;
@@ -197,15 +198,324 @@ class IsolatedHandlerTest {
     }
 
     @Test
-    void plainCellsPreserveExistingXPathReferences() throws Exception {
-        for (var custom : List.of(converter, new HtmlToOpenXMLConverter() { })) {
+    void subclassCellXPathEditsOnlyTheCellWithoutRefresh() throws Exception {
+        checkSubclassCellXPath(false);
+    }
+
+    @Test
+    void subclassCellXPathEditsOnlyTheCellWithRefresh() throws Exception {
+        checkSubclassCellXPath(true);
+    }
+
+    private void checkSubclassCellXPath(boolean refresh) throws Exception {
+        for (boolean existingBinder : List.of(false, true)) {
             var target = converter.convert("prefix");
             var main = target.getMainDocumentPart();
-            var before = main.getJAXBNodesViaXPath("//w:p", false).get(0);
-            custom.convert("<table><tr><td>cell</td></tr></table>", target);
-            queryParagraphs(target);
-            assertSame(before, main.getContent().get(0));
+            if (existingBinder) queryParagraphs(target);
+            var original = main.getJaxbElement();
+            var body = original.getBody();
+            var prefix = main.getContent().get(0);
+            var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+                var visible = assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+                assertEquals(1, visible.size());
+                var paragraph = assertInstanceOf(P.class, visible.get(0));
+                paragraph.getContent().addAll(main.createParagraphOfText("EDIT").getContent());
+            }))) { };
+
+            custom.convert("<table><tr><td>cell<marker></marker></td></tr></table>", target);
+
+            assertSame(original, main.getJaxbElement());
+            assertSame(body, original.getBody());
+            assertSame(prefix, main.getContent().get(0));
+            var saved = new ByteArrayOutputStream();
+            target.save(saved);
+            var reopened = WordprocessingMLPackage.load(new ByteArrayInputStream(saved.toByteArray()));
+            var blocks = reopened.getMainDocumentPart().getContent();
+            assertEquals(2, blocks.size());
+            var table = assertInstanceOf(Tbl.class, XmlUtils.unwrap(blocks.get(1)));
+            var row = assertInstanceOf(Tr.class, XmlUtils.unwrap(table.getContent().get(0)));
+            var cell = assertInstanceOf(Tc.class, XmlUtils.unwrap(row.getContent().get(0)));
+            assertAll("existingBinder=" + existingBinder,
+                    () -> assertEquals("prefix", TextUtils.getText(blocks.get(0))),
+                    () -> assertEquals("cellEDIT", TextUtils.getText(cell)));
+            assertEquals(List.of("prefix", "cellEDIT"), visibleParagraphs(target));
         }
+    }
+
+    private static List<String> visibleParagraphs(WordprocessingMLPackage target) {
+        var main = target.getMainDocumentPart();
+        return assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", false))
+                .stream().map(TextUtils::getText).toList();
+    }
+
+    @Test
+    void subclassXPathRestoresEachEnclosingBodyAfterFailureAndRecovery() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var failure = new IllegalArgumentException("cell failure");
+        var inner = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            var visible = visibleParagraphs(pkg);
+            assertEquals(1, visible.size());
+            if (visible.get(0).equals("fail")) throw failure;
+            assertEquals(List.of("inner"), visible);
+            RunUtils.getCurrentParagraph(pkg).getContent().addAll(main.createParagraphOfText("!").getContent());
+        }))) { };
+        String bad = "<table><tr><td>fail<marker></marker></td></tr></table>";
+        String good = "<table><tr><td>inner<marker></marker></td></tr></table>";
+        var outer = new HtmlToOpenXMLConverter(Map.of("nested", handler(pkg -> {
+            assertEquals(List.of("outer"), visibleParagraphs(pkg));
+            var cell = main.getJaxbElement();
+            assertSame(failure, assertThrows(IllegalArgumentException.class, () -> inner.convert(bad, pkg)));
+            assertSame(cell, main.getJaxbElement());
+            assertEquals(List.of("outer"), visibleParagraphs(pkg));
+            inner.convert(good, pkg);
+            assertEquals(List.of("outer", "inner!"), visibleParagraphs(pkg));
+        }))) { };
+
+        queryParagraphs(target);
+        var original = main.getJaxbElement();
+        assertSame(failure, assertThrows(IllegalArgumentException.class, () -> inner.convert(bad, target)));
+        assertSame(original, main.getJaxbElement());
+        assertEquals(List.of("prefix"), visibleParagraphs(target));
+        outer.convert("<table><tr><td>outer<nested></nested>after</td></tr></table>", target);
+        assertEquals(List.of("prefix", "outer", "inner!", "after"), visibleParagraphs(target));
+        inner.convert(good, target);
+        assertEquals(List.of("prefix", "outer", "inner!", "after", "inner!"), visibleParagraphs(target));
+    }
+
+    @Test
+    void subclassXPathIsIsolatedBeforeSuperAndKeepsDirectWritesAfterwards() throws Exception {
+        var target = converter.convert("prefix");
+        queryParagraphs(target);
+        var custom = new HtmlToOpenXMLConverter() {
+            @Override
+            public WordprocessingMLPackage convert(String html, WordprocessingMLPackage pkg) {
+                if (html.startsWith("<table>")) return super.convert(html, pkg);
+                var main = pkg.getMainDocumentPart();
+                main.addParagraphOfText("[");
+                assertEquals(List.of("["), visibleParagraphs(pkg));
+                super.convert(html, pkg);
+                main.addParagraphOfText("]");
+                return pkg;
+            }
+        };
+        custom.convert("<table><tr><td>one</td><td>two</td></tr></table>", target);
+        assertEquals(List.of("prefix", "[one", "]", "[two", "]"), visibleParagraphs(target));
+    }
+
+    @Test
+    void subclassXPathAfterSuperSeesTheLastParagraphAfterAnEarlierQuery() {
+        assertAll(
+                () -> checkXPathAfterSuper(false, false),
+                () -> checkXPathAfterSuper(false, true),
+                () -> checkXPathAfterSuper(true, false),
+                () -> checkXPathAfterSuper(true, true));
+    }
+
+    private void checkXPathAfterSuper(boolean refresh, boolean queryInHandler) throws Exception {
+        for (boolean existingBinder : List.of(false, true)) {
+            var target = converter.convert("prefix");
+            if (existingBinder) queryParagraphs(target);
+            var main = target.getMainDocumentPart();
+            var marker = handler(pkg -> assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh)));
+            var custom = new HtmlToOpenXMLConverter(Map.of("marker", marker)) {
+                @Override
+                public WordprocessingMLPackage convert(String html, WordprocessingMLPackage pkg) {
+                    if (html.startsWith("<table>")) return super.convert(html, pkg);
+                    main.addParagraphOfText("[");
+                    if (!queryInHandler) assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+                    super.convert(html, pkg);
+                    var visible = assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+                    var last = assertInstanceOf(P.class, visible.get(visible.size() - 1));
+                    last.getContent().addAll(main.createParagraphOfText("!").getContent());
+                    return pkg;
+                }
+            };
+
+            String first = queryInHandler ? "<p>a<marker></marker></p>" : "<p>a</p>";
+            custom.convert("<table><tr><td>" + first + "<p>b</p></td></tr></table>", target);
+            assertEquals(List.of("prefix", "[", "a", "b!"), visibleParagraphs(target));
+        }
+    }
+
+    @Test
+    void subclassHandlersQueryTheLatestParagraphInTheSameCell() {
+        assertAll(() -> checkRepeatedCellQueries(false), () -> checkRepeatedCellQueries(true));
+    }
+
+    private void checkRepeatedCellQueries(boolean refresh) throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            var visible = assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+            var last = assertInstanceOf(P.class, visible.get(visible.size() - 1));
+            last.getContent().addAll(main.createParagraphOfText("!").getContent());
+        }))) { };
+
+        custom.convert("<table><tr><td><p>a</p><marker></marker><p>b</p><marker></marker></td></tr></table>", target);
+        assertEquals(List.of("prefix", "a", "!", "b", "!"), visibleParagraphs(target));
+    }
+
+    @Test
+    void subclassCommitsMetadataEditedAfterXPathOnSuccessfulAppend() throws Exception {
+        for (boolean existingBinder : List.of(false, true)) {
+            for (boolean refresh : List.of(false, true)) {
+                var target = converter.convert("prefix");
+                var main = target.getMainDocumentPart();
+                if (existingBinder) queryParagraphs(target);
+                var root = main.getJaxbElement();
+                root.setBackground(RunUtils.getObjectFactory().createCTBackground());
+                root.getBackground().setColor("112233");
+                root.setIgnorable("abc");
+                McSourceBindings.set(root, Map.of("abc", "urn:abc"));
+                var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+                    assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+                    var current = main.getJaxbElement();
+                    current.getBackground().setColor("445566");
+                    current.setIgnorable("xyz");
+                    McSourceBindings.set(current, Map.of("xyz", "urn:xyz"));
+                }))) { };
+
+                custom.convert(MARKER_TABLE, target);
+                assertSame(root, main.getJaxbElement());
+                assertEquals("445566", root.getBackground().getColor());
+                assertSame(root, root.getBackground().getParent());
+                assertEquals("xyz", root.getIgnorable());
+                assertEquals(Map.of("xyz", "urn:xyz"), McSourceBindings.of(root));
+                var saved = savedDocumentRoot(target);
+                assertEquals("urn:xyz", saved.lookupNamespaceURI("xyz"));
+                assertTrue(saved.getAttributeNS(McSourceBindings.MCE_NS, "Ignorable").contains("xyz"));
+            }
+        }
+    }
+
+    @Test
+    void subclassMetadataRemovalsAfterXPathStayLocalToFragmentsAndFailedCells() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        background.setColor("112233");
+        root.setBackground(background);
+        root.setIgnorable("abc");
+        McSourceBindings.set(root, Map.of("abc", "urn:abc"));
+        var failure = new IllegalArgumentException("cell failure");
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            queryParagraphs(pkg);
+            var current = pkg.getMainDocumentPart().getJaxbElement();
+            current.setBackground(null);
+            current.setIgnorable(null);
+            McSourceBindings.set(current, null);
+        }), "fail", handler(pkg -> { throw failure; }))) { };
+
+        custom.convertFragment(MARKER_TABLE, target);
+        assertSame(background, root.getBackground());
+        assertEquals("abc", root.getIgnorable());
+        assertEquals("urn:abc", McSourceBindings.of(root).get("abc"));
+
+        String bad = "<table><tr><td><marker></marker><fail></fail></td></tr></table>";
+        assertSame(failure, assertThrows(IllegalArgumentException.class, () -> custom.convert(bad, target)));
+        assertSame(background, root.getBackground());
+        assertEquals("abc", root.getIgnorable());
+        assertEquals("urn:abc", McSourceBindings.of(root).get("abc"));
+
+        custom.convert(MARKER_TABLE, target);
+        assertNull(root.getBackground());
+        assertNull(root.getIgnorable());
+        assertNull(McSourceBindings.of(root));
+    }
+
+    @Test
+    void subclassCellXPathPreservesDocumentMetadataAndSectionLayout() throws Exception {
+        var target = twoSections();
+        queryParagraphs(target);
+        var main = target.getMainDocumentPart();
+        var root = main.getJaxbElement();
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        background.setColor("112233");
+        root.setBackground(background);
+        root.setIgnorable("abc");
+        McSourceBindings.set(root, Map.of("abc", "urn:abc"));
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            assertEquals(List.of("cell"), visibleParagraphs(pkg));
+            var cell = main.getJaxbElement();
+            assertEquals("112233", cell.getBackground().getColor());
+            assertEquals(BigInteger.valueOf(4000), cell.getBody().getSectPr().getPgSz().getW());
+            pkg.getDocumentModel().refresh();
+        }))) { };
+
+        custom.convert("<table><tr><td>cell<marker></marker></td></tr></table>", target);
+        assertSame(root, main.getJaxbElement());
+        assertSame(background, root.getBackground());
+        assertEquals("112233", background.getColor());
+        assertEquals("abc", root.getIgnorable());
+        assertEquals("urn:abc", savedDocumentRoot(target).lookupNamespaceURI("abc"));
+        var sections = target.getDocumentModel().getSections();
+        assertEquals(2, sections.size());
+        assertEquals(BigInteger.valueOf(4000), sections.get(0).getSectPr().getPgSz().getW());
+        assertEquals(BigInteger.valueOf(14000), sections.get(1).getSectPr().getPgSz().getW());
+    }
+
+    @Test
+    void subclassReadOnlyXPathKeepsLaterBackgroundEditsAcrossSaveAndReopen() throws Exception {
+        var target = converter.convert("prefix");
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        background.setColor("112233");
+        target.getMainDocumentPart().getJaxbElement().setBackground(background);
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(IsolatedHandlerTest::queryParagraphs))) { };
+
+        custom.convert(MARKER_TABLE, target);
+        background.setColor("AABBCC");
+        var saved = new ByteArrayOutputStream();
+        target.save(saved);
+        var reopened = WordprocessingMLPackage.load(new ByteArrayInputStream(saved.toByteArray()));
+        assertEquals("AABBCC", reopened.getMainDocumentPart().getJaxbElement().getBackground().getColor());
+    }
+
+    @Test
+    void subclassXPathDistinguishesRebuiltPicturesFromPictureEdits() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        var vml = new org.docx4j.vml.ObjectFactory();
+        var picture = vml.createBackground(vml.createCTBackground());
+        picture.getValue().setFillcolor("#112233");
+        background.getAnyAndAny().add(picture);
+        root.setBackground(background);
+
+        new HtmlToOpenXMLConverter(Map.of("marker", handler(IsolatedHandlerTest::queryParagraphs))) { }
+                .convert(MARKER_TABLE, target);
+        assertSame(background, root.getBackground());
+
+        var edit = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            queryParagraphs(pkg);
+            var current = pkg.getMainDocumentPart().getJaxbElement().getBackground();
+            var element = XmlUtils.unwrap(current.getAnyAndAny().get(0));
+            ((org.docx4j.vml.CTBackground) element).setFillcolor("#445566");
+        }))) { };
+        edit.convert(MARKER_TABLE, target);
+        var updated = XmlUtils.unwrap(root.getBackground().getAnyAndAny().get(0));
+        assertEquals("#445566", ((org.docx4j.vml.CTBackground) updated).getFillcolor());
+    }
+
+    @Test
+    void plainBuiltInCellsPreserveExistingXPathReferences() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var before = main.getJAXBNodesViaXPath("//w:p", false).get(0);
+        converter.convert("<table><tr><td>cell</td></tr></table>", target);
+        queryParagraphs(target);
+        assertSame(before, main.getContent().get(0));
+    }
+
+    @Test
+    void plainSubclassCellsResetXPathEvenWhenTheyDoNotQuery() throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var before = main.getJAXBNodesViaXPath("//w:p", false).get(0);
+        new HtmlToOpenXMLConverter() { }.convert("<table><tr><td>cell</td></tr></table>", target);
+        assertSame(before, main.getContent().get(0));
+        assertEquals(List.of("prefix", "cell"), visibleParagraphs(target));
+        assertNotSame(before, main.getContent().get(0));
     }
 
     @Test
@@ -1181,18 +1491,26 @@ class IsolatedHandlerTest {
 
     @Test
     void cellHandlerCanChangeEachBackgroundThemeAttributeIndependently() throws Exception {
-        var target = converter.convert("prefix");
-        var root = target.getMainDocumentPart().getJaxbElement();
-        root.setBackground(RunUtils.getObjectFactory().createCTBackground());
-        withMarker(pkg -> pkg.getMainDocumentPart().getJaxbElement().getBackground().setThemeColor(STThemeColor.ACCENT_1))
-                .convert(MARKER_TABLE, target);
-        assertEquals(STThemeColor.ACCENT_1, root.getBackground().getThemeColor());
-        withMarker(pkg -> pkg.getMainDocumentPart().getJaxbElement().getBackground().setThemeTint("80"))
-                .convert(MARKER_TABLE, target);
-        assertEquals("80", root.getBackground().getThemeTint());
-        withMarker(pkg -> pkg.getMainDocumentPart().getJaxbElement().getBackground().setThemeShade("20"))
-                .convert(MARKER_TABLE, target);
-        assertEquals("20", root.getBackground().getThemeShade());
+        for (boolean subclass : List.of(false, true)) {
+            var target = converter.convert("prefix");
+            var root = target.getMainDocumentPart().getJaxbElement();
+            root.setBackground(RunUtils.getObjectFactory().createCTBackground());
+            editBackground(target, subclass, bg -> bg.setThemeColor(STThemeColor.ACCENT_1));
+            assertEquals(STThemeColor.ACCENT_1, root.getBackground().getThemeColor());
+            editBackground(target, subclass, bg -> bg.setThemeTint("80"));
+            assertEquals("80", root.getBackground().getThemeTint());
+            editBackground(target, subclass, bg -> bg.setThemeShade("20"));
+            assertEquals("20", root.getBackground().getThemeShade());
+        }
+    }
+
+    private static void editBackground(WordprocessingMLPackage target, boolean subclass, Consumer<CTBackground> edit) {
+        var handlers = Map.of("marker", handler(pkg -> {
+            if (subclass) queryParagraphs(pkg);
+            edit.accept(pkg.getMainDocumentPart().getJaxbElement().getBackground());
+        }));
+        var custom = subclass ? new HtmlToOpenXMLConverter(handlers) { } : new HtmlToOpenXMLConverter(handlers);
+        custom.convert(MARKER_TABLE, target);
     }
 
     @Test

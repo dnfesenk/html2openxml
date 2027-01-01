@@ -486,7 +486,11 @@ awaiting insertion. Use the package from one thread at a time.
   in the map because `set` replaces them.
 - **`convert`** on the built-in converter gives cell handlers a temporary document
   with the same properties. It applies edits and removals when a handler returns
-  successfully. If you replace the document root, carry over these properties to keep them.
+  successfully.
+- **`convert` on a converter subclass** keeps changes to the background, `mc:Ignorable`
+  and its namespace bindings when the cell succeeds, including changes made after
+  an XPath query rebuilds the document. If you replace the document root in either
+  converter, carry over these properties to keep them.
 
 For layout, the temporary body gets a copy of the **first section's** settings.
 Tables and images use the original section's width even within a handler that
@@ -511,9 +515,10 @@ directly from docx4j, since its cache can still contain the fallback width.
 
 Every `HtmlToOpenXMLConverter` subclass retains the per-cell body copy, even if it inherits
 `convert` unchanged. This lets overrides write directly to the main part. During
-`convert`, edits to the original document settings can persist. When the first section
-is defined in a preceding paragraph, overrides temporarily see a copy of that section in the body. Edits to this
-copy or to settings on a replacement tree, including one rebuilt by XPath, are discarded.
+`convert`, edits to the original body section can persist. When the first section
+is defined in a preceding paragraph, overrides temporarily see a copy of that section
+in the body. Edits to this copy or to section settings on a replacement tree,
+including one rebuilt by XPath, are discarded.
 
 Adding or replacing the main part in a fragment or cell throws `IllegalStateException`.
 If the handler itself throws, its exception propagates. Discard the package after a main
@@ -533,13 +538,24 @@ Discard the package if you need a rollback.
 
 ### XPath queries
 
-Running a custom handler in a fragment or built-in table cell resets the docx4j XPath binder.
-Registering instances of the library's built-in handler classes preserves the binder.
-Subclasses of those handlers count as custom handlers.
-A converter subclass resets it when rendering a table in a fragment and can also
-reset it when a cell handler runs XPath for the first time during `convert`.
-Even with `refreshXmlFirst=false`, the next query can invalidate references obtained
-before conversion. Edits through stale references can be lost.
+The built-in converter preserves the docx4j XPath binder for plain cells and for
+instances of the library's built-in handler classes. Running a custom handler in a
+fragment or cell resets the binder. Subclasses of handlers count as custom handlers.
+
+Starting with the unreleased fix, every `HtmlToOpenXMLConverter` subclass resets the
+binder on entry to and exit from each cell, even if it inherits `convert` unchanged.
+Each custom handler starts with a fresh view of the current cell, including
+paragraphs added since the previous handler. After the cell returns or throws,
+the next query sees the enclosing body again. In 2.3.0, a query with an
+existing binder can edit a preceding paragraph instead of the cell with either
+value of `refreshXmlFirst`.
+
+After a reset, even a query with `refreshXmlFirst=false` can invalidate references
+obtained before conversion. In a cell override, `super.convert()` resets the binder
+before returning, so the next query includes paragraphs added during conversion.
+Fetch paragraphs and runs again before writing to them. For direct access, read
+`wordMLPackage.getMainDocumentPart().getContent()` after `super.convert()`.
+Edits through stale references can be lost.
 
 Running XPath in every callback can rebuild the growing fragment or cell on each call. Total
 query time can grow quadratically with the number of blocks. For frequent reads,
@@ -565,9 +581,12 @@ or replacing them. This applies to all handlers in that link or item. These edit
 link boundaries, image formatting and list numbering. Inside a link, append to the current
 paragraph in place. Replacing it with a copy can include earlier text or hyperlinks in the new link.
 
-Repeated XPath queries with `refreshXmlFirst=false` can miss later edits. Calling
+Repeated queries with `refreshXmlFirst=false` can miss later edits. Calling
 `getJAXBNodesViaXPath` twice with `refreshXmlFirst=true` can throw a `NullPointerException` in JAXB.
-To inspect the latest blocks, iterate over `wordMLPackage.getMainDocumentPart().getContent()` directly.
+These limitations apply between binder resets, including repeated queries in a single
+handler or on the same side of `super.convert()` in a cell override. When `convert`
+appends directly to the document outside a table, handlers and overrides can share
+the same binder across calls. Read the current content list directly to see the latest blocks.
 
 ## Limitations
 

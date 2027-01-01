@@ -2,12 +2,14 @@ package com.denisfesenko.handler;
 
 import com.denisfesenko.converter.HtmlToOpenXMLConverter;
 import com.denisfesenko.core.TagHandler;
+import com.denisfesenko.internal.BackgroundSnapshot;
 import com.denisfesenko.internal.SectionLayout;
 import com.denisfesenko.util.CellWrapper;
 import com.denisfesenko.util.Constants;
 import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.XmlUtils;
+import org.docx4j.jaxb.McSourceBindings;
 import org.docx4j.model.table.TblFactory;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
@@ -386,6 +388,9 @@ public class TableHandler implements TagHandler {
             // Keep the original first page dimensions available to nested tables and images.
             if (first != last) body.setSectPr(first == null ? null : XmlUtils.deepCopy(first));
             content.clear();
+            // Clearing the JAXB list leaves docx4j's XPath binder pointing at the enclosing
+            // document. Setting even the same root invalidates it before any override runs.
+            main.setJaxbElement(original);
             converter.convert(html, target);
             if (target.getMainDocumentPart() != main) {
                 throw new IllegalStateException("A handler added or replaced the main document part. Discard the package.");
@@ -395,13 +400,22 @@ public class TableHandler implements TagHandler {
                 throw new IllegalStateException("A handler cleared the document root");
             }
             ConverterUtils.replaceListContent(column.getContent(), main.getContent());
+            var current = main.getJaxbElement();
+            if (current != original) {
+                // XPath can rebuild the root. Carry successful metadata edits back without
+                // replacing the enclosing body or its section settings.
+                new BackgroundSnapshot(original).applyChangesFrom(current);
+                original.setIgnorable(current.getIgnorable());
+                McSourceBindings.set(original, McSourceBindings.of(current));
+            }
         } finally {
             target.setUserData(OUTPUT_KEY, previous);
             if (target.getMainDocumentPart() != main) target.setPartShortcut(main, Namespaces.DOCUMENT);
             if (first != last) body.setSectPr(last);
             if (original.getBody() != body) original.setBody(body);
-            if (!main.isUnmarshalled() || main.getJaxbElement() != original) main.setJaxbElement(original);
             ConverterUtils.replaceListContent(content, saved);
+            // Drop any cell binder and restore the root even if XPath rebuilt it or conversion failed.
+            main.setJaxbElement(original);
             // A refresh while the prefix was absent omitted any sections defined in it.
             layout.restoreAfterCallback();
         }

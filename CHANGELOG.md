@@ -25,6 +25,12 @@
 
 ### Fixed
 
+- XPath queries during table cell conversion by an `HtmlToOpenXMLConverter`
+  subclass no longer expose preceding paragraphs through an existing docx4j
+  binder. Each custom handler sees paragraphs added since the previous handler.
+  After an XPath query rebuilds the document, retrieve live objects again and
+  call `document.getDocumentModel().refresh()` before the next conversion so
+  tables and images use the current section widths.
 - Tables and embedded images use docx4j's default page dimensions when the target
   lacks section settings, including when its main part has no document root yet.
   They respect a body section added after docx4j cached an empty section list and
@@ -43,14 +49,18 @@
   document background and `mc:Ignorable`. A replacement root must include both properties and the
   namespace bindings to keep them.
   Subclasses also get a temporary first section when the original
-  is in the document prefix. Settings changed on a tree rebuilt by XPath in a
-  subclass cell are lost when the original tree is restored.
+  is in the document prefix. After XPath rebuilds the tree, a successful
+  subclass cell keeps edits to the background, `mc:Ignorable` and its namespace
+  bindings. Section changes on the rebuilt tree are discarded.
 - Fetch the current body inside each handler. A list cached before conversion can
   write before the table. A list cached inside a built-in cell is detached afterwards.
-- Custom handlers in built-in cells reset the XPath binder. Configuring the library's
-  built-in handlers preserves it. A converter subclass can also reset it when
-  a cell handler first runs XPath. Querying again can invalidate earlier JAXB
-  references even with `refreshXmlFirst=false`.
+- Each custom cell handler resets the XPath binder. The built-in converter
+  preserves it for plain cells and configured built-in handlers. Converter
+  subclasses reset it on entry to and exit from every cell, even when they
+  inherit `convert` unchanged. In a cell override, `super.convert()` resets
+  the binder before returning so the next query sees the latest paragraphs.
+  Fetch current paragraphs again after querying, since even a query with
+  `refreshXmlFirst=false` can invalidate earlier JAXB references.
 - Adding or replacing the main part in a cell now raises `IllegalStateException`.
   Discard the package if this happens. Leaving the root cleared with
   `setJaxbElement(null)` also raises `IllegalStateException`. If a handler throws,
