@@ -135,8 +135,14 @@ final class ConversionOutput implements ContentAccessor, AutoCloseable {
     /** Give direct package writes and RunUtils calls the same view, even if a handler replaces the JAXB tree. */
     void withHandlerBody(Runnable handler) {
         if (detached == null) {
+            var main = previous instanceof MainDocumentPart ? (MainDocumentPart) previous : null;
+            if (main != null) {
+                // A previous callback may have bound the cell before later paragraphs were added.
+                checkHandlerDocument(main);
+                main.setJaxbElement(main.getJaxbElement());
+            }
             handler.run();
-            if (previous instanceof MainDocumentPart) checkHandlerDocument((MainDocumentPart) previous);
+            if (main != null) checkHandlerDocument(main);
             return;
         }
         var main = wordPackage.getMainDocumentPart();

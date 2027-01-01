@@ -303,6 +303,92 @@ class IsolatedHandlerTest {
     }
 
     @Test
+    void subclassHandlersQueryTheLatestParagraphInTheSameCell() {
+        assertAll(() -> checkRepeatedCellQueries(false), () -> checkRepeatedCellQueries(true));
+    }
+
+    private void checkRepeatedCellQueries(boolean refresh) throws Exception {
+        var target = converter.convert("prefix");
+        var main = target.getMainDocumentPart();
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            var visible = assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+            var last = assertInstanceOf(P.class, visible.get(visible.size() - 1));
+            last.getContent().addAll(main.createParagraphOfText("!").getContent());
+        }))) { };
+
+        custom.convert("<table><tr><td><p>a</p><marker></marker><p>b</p><marker></marker></td></tr></table>", target);
+        assertEquals(List.of("prefix", "a", "!", "b", "!"), visibleParagraphs(target));
+    }
+
+    @Test
+    void subclassCommitsMetadataEditedAfterXPathOnSuccessfulAppend() throws Exception {
+        for (boolean existingBinder : List.of(false, true)) {
+            for (boolean refresh : List.of(false, true)) {
+                var target = converter.convert("prefix");
+                var main = target.getMainDocumentPart();
+                if (existingBinder) queryParagraphs(target);
+                var root = main.getJaxbElement();
+                root.setBackground(RunUtils.getObjectFactory().createCTBackground());
+                root.getBackground().setColor("112233");
+                root.setIgnorable("abc");
+                McSourceBindings.set(root, Map.of("abc", "urn:abc"));
+                var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+                    assertDoesNotThrow(() -> main.getJAXBNodesViaXPath("//w:p", refresh));
+                    var current = main.getJaxbElement();
+                    current.getBackground().setColor("445566");
+                    current.setIgnorable("xyz");
+                    McSourceBindings.set(current, Map.of("xyz", "urn:xyz"));
+                }))) { };
+
+                custom.convert(MARKER_TABLE, target);
+                assertSame(root, main.getJaxbElement());
+                assertEquals("445566", root.getBackground().getColor());
+                assertSame(root, root.getBackground().getParent());
+                assertEquals("xyz", root.getIgnorable());
+                assertEquals(Map.of("xyz", "urn:xyz"), McSourceBindings.of(root));
+                var saved = savedDocumentRoot(target);
+                assertEquals("urn:xyz", saved.lookupNamespaceURI("xyz"));
+                assertTrue(saved.getAttributeNS(McSourceBindings.MCE_NS, "Ignorable").contains("xyz"));
+            }
+        }
+    }
+
+    @Test
+    void subclassMetadataRemovalsAfterXPathStayLocalToFragmentsAndFailedCells() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        background.setColor("112233");
+        root.setBackground(background);
+        root.setIgnorable("abc");
+        McSourceBindings.set(root, Map.of("abc", "urn:abc"));
+        var failure = new IllegalArgumentException("cell failure");
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            queryParagraphs(pkg);
+            var current = pkg.getMainDocumentPart().getJaxbElement();
+            current.setBackground(null);
+            current.setIgnorable(null);
+            McSourceBindings.set(current, null);
+        }), "fail", handler(pkg -> { throw failure; }))) { };
+
+        custom.convertFragment(MARKER_TABLE, target);
+        assertSame(background, root.getBackground());
+        assertEquals("abc", root.getIgnorable());
+        assertEquals("urn:abc", McSourceBindings.of(root).get("abc"));
+
+        String bad = "<table><tr><td><marker></marker><fail></fail></td></tr></table>";
+        assertSame(failure, assertThrows(IllegalArgumentException.class, () -> custom.convert(bad, target)));
+        assertSame(background, root.getBackground());
+        assertEquals("abc", root.getIgnorable());
+        assertEquals("urn:abc", McSourceBindings.of(root).get("abc"));
+
+        custom.convert(MARKER_TABLE, target);
+        assertNull(root.getBackground());
+        assertNull(root.getIgnorable());
+        assertNull(McSourceBindings.of(root));
+    }
+
+    @Test
     void subclassCellXPathPreservesDocumentMetadataAndSectionLayout() throws Exception {
         var target = twoSections();
         queryParagraphs(target);

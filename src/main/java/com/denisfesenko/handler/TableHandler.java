@@ -8,6 +8,7 @@ import com.denisfesenko.util.Constants;
 import com.denisfesenko.util.ConverterUtils;
 import com.denisfesenko.util.RunUtils;
 import org.docx4j.XmlUtils;
+import org.docx4j.jaxb.McSourceBindings;
 import org.docx4j.model.table.TblFactory;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
@@ -398,6 +399,15 @@ public class TableHandler implements TagHandler {
                 throw new IllegalStateException("A handler cleared the document root");
             }
             ConverterUtils.replaceListContent(column.getContent(), main.getContent());
+            var current = main.getJaxbElement();
+            if (current != original) {
+                // XPath can rebuild the root. Carry successful metadata edits back without
+                // replacing the enclosing body or its section settings.
+                original.setBackground(current.getBackground());
+                if (original.getBackground() != null) original.getBackground().setParent(original);
+                original.setIgnorable(current.getIgnorable());
+                McSourceBindings.set(original, McSourceBindings.of(current));
+            }
         } finally {
             target.setUserData(OUTPUT_KEY, previous);
             if (target.getMainDocumentPart() != main) target.setPartShortcut(main, Namespaces.DOCUMENT);
