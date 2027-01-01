@@ -32,7 +32,7 @@ mvn --batch-mode --no-transfer-progress clean verify \
 
 ```sh
 mkdir -p target/contract
-classpath="target/contract:target/html2openxml-2.4.0.jar:$(cat target/runtime-classpath.txt)"
+classpath="target/contract:target/html2openxml-2.5.0-SNAPSHOT.jar:$(cat target/runtime-classpath.txt)"
 javac --release 11 -encoding UTF-8 -cp "$classpath" -d target/contract examples/contract/*.java
 ```
 
