@@ -8,6 +8,7 @@ import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.WordprocessingML.FooterPart;
 import org.docx4j.openpackaging.parts.WordprocessingML.HeaderPart;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
+import org.docx4j.openpackaging.parts.WordprocessingML.NumberingDefinitionsPart;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.wml.*;
 import org.junit.jupiter.api.Test;
@@ -89,11 +90,13 @@ class ContractRoundTripTest {
         var styles = main.getStyleDefinitionsPart().getJaxbElement().getStyle();
         styles.add(paragraphStyle("Preambule", "Préambule du contrat", "193659"));
         styles.add(paragraphStyle("Signataires", "Signatures des parties", "305D4F"));
-        main.getStyleDefinitionsPart().getStyleById("Heading1").getName().setVal("Titre 1");
+        // Keep the built-in name "heading 1" so the converter must resolve the localized ID by name.
+        main.getStyleDefinitionsPart().getStyleById("Heading1").setStyleId("Titre1");
 
         main.addStyledParagraphOfText("Preambule", "Contrat C-042 entre le Client et le Prestataire.");
         main.getContent().add(newControl(101, TERMS, "Conditions", main.createParagraphOfText("Prestations à préciser.")));
         main.getContent().add(newControl(202, PAYMENTS, "Règlement", main.createParagraphOfText("Acompte à convenir.")));
+        addNumberedClause(main);
         main.addStyledParagraphOfText("Signataires", "Signé par le Client __________ et le Prestataire __________");
 
         var section = main.getJaxbElement().getBody().getSectPr();
@@ -115,6 +118,32 @@ class ContractRoundTripTest {
         footerRef.setId(main.addTargetPart(footer).getId());
         section.getEGHdrFtrReferences().add(footerRef);
         return document;
+    }
+
+    private static void addNumberedClause(MainDocumentPart main) throws Exception {
+        var part = new NumberingDefinitionsPart();
+        part.setJaxbElement(new Numbering());
+        main.addTargetPart(part);
+        var level = new Lvl();
+        level.setIlvl(BigInteger.ZERO);
+        level.setStart(new Lvl.Start());
+        level.getStart().setVal(BigInteger.ONE);
+        level.setNumFmt(new NumFmt());
+        level.getNumFmt().setVal(NumberFormat.UPPER_ROMAN);
+        level.setLvlText(new Lvl.LvlText());
+        level.getLvlText().setVal("Article %1.");
+        var definition = new Numbering.AbstractNum();
+        definition.getLvl().add(level);
+        var instance = part.addAbstractListNumberingDefinition(definition);
+
+        var clause = main.addParagraphOfText("Toute modification requiert un avenant signé.");
+        var numbering = new PPrBase.NumPr();
+        numbering.setNumId(new PPrBase.NumPr.NumId());
+        numbering.getNumId().setVal(instance.getNumId());
+        numbering.setIlvl(new PPrBase.NumPr.Ilvl());
+        numbering.getIlvl().setVal(BigInteger.ZERO);
+        clause.setPPr(new PPr());
+        clause.getPPr().setNumPr(numbering);
     }
 
     private static Style paragraphStyle(String id, String name, String color) {
@@ -156,9 +185,10 @@ class ContractRoundTripTest {
             throws Exception {
         var original = template.getMainDocumentPart();
         var main = document.getMainDocumentPart();
-        assertEquals(4, main.getContent().size());
+        assertEquals(5, main.getContent().size());
         assertXmlEquals(original.getContent().get(0), main.getContent().get(0), "introduction");
-        assertXmlEquals(original.getContent().get(3), main.getContent().get(3), "signature");
+        assertXmlEquals(original.getContent().get(4), main.getContent().get(4), "signature");
+        assertClausePreserved(original, main);
         for (int index : List.of(1, 2)) {
             var expected = controlAt(template, index).getSdtPr();
             assertXmlEquals(expected, controlAt(document, index).getSdtPr(), expected.getTag().getVal());
@@ -184,11 +214,26 @@ class ContractRoundTripTest {
         assertXmlEquals(originalFooter.getJaxbElement(), footer.getJaxbElement(), "footer");
     }
 
+    private static void assertClausePreserved(MainDocumentPart original, MainDocumentPart main) throws Exception {
+        var clause = assertInstanceOf(P.class, main.getContent().get(3));
+        assertXmlEquals(original.getContent().get(3), clause, "numbered clause");
+        var id = clause.getPPr().getNumPr().getNumId().getVal();
+        var before = original.getNumberingDefinitionsPart().getJaxbElement();
+        var after = main.getNumberingDefinitionsPart().getJaxbElement();
+        var instance = numberingInstance(after, id);
+        assertXmlEquals(numberingInstance(before, id), instance, "clause numbering instance");
+        var abstractId = instance.getAbstractNumId().getVal();
+        assertXmlEquals(abstractDefinition(before, abstractId), abstractDefinition(after, abstractId),
+                "clause numbering definition");
+    }
+
     private static void assertXmlEquals(Object expected, Object actual, String description) {
         assertNotNull(actual, description);
         var original = XmlUtils.marshaltoW3CDomDocument(expected).getDocumentElement();
         var current = XmlUtils.marshaltoW3CDomDocument(actual).getDocumentElement();
-        assertTrue(original.isEqualNode(current), description);
+        if (!original.isEqualNode(current)) {
+            assertEquals(XmlUtils.marshaltoString(expected), XmlUtils.marshaltoString(actual), description);
+        }
     }
 
     private static void assertFilledContract(WordprocessingMLPackage template, WordprocessingMLPackage reopened,
@@ -201,10 +246,11 @@ class ContractRoundTripTest {
     private static void assertTerms(MainDocumentPart main, List<Object> terms) throws Exception {
         assertEquals(List.of("Conditions de service", "Durée de six mois.", "Livrer le rapport mensuel.",
                 "Corriger les anomalies.", "Annexe technique"), blockTexts(terms));
-        assertEquals("Heading1", ((P) terms.get(0)).getPPr().getPStyle().getVal());
+        assertEquals("Titre1", ((P) terms.get(0)).getPPr().getPStyle().getVal());
         var duration = (R) ((P) terms.get(1)).getContent().get(0);
         assertEquals("Durée", TextUtils.getText(duration));
         assertTrue(duration.getRPr().getB().isVal());
+        assertPlainRemainder((P) terms.get(1));
         assertList(main, terms.subList(2, 4), NumberFormat.DECIMAL);
 
         var linkParagraph = (P) terms.get(4);
@@ -222,11 +268,12 @@ class ContractRoundTripTest {
             throws Exception {
         assertEquals(6, payments.size());
         assertEquals("Échéancier", TextUtils.getText(payments.get(0)));
-        assertEquals("Heading1", ((P) payments.get(0)).getPPr().getPStyle().getVal());
+        assertEquals("Titre1", ((P) payments.get(0)).getPPr().getPStyle().getVal());
         assertEquals("Virement sous trente jours.", TextUtils.getText(payments.get(1)));
         var transfer = (R) ((P) payments.get(1)).getContent().get(0);
         assertEquals("Virement", TextUtils.getText(transfer));
         assertTrue(transfer.getRPr().getI().isVal());
+        assertPlainRemainder((P) payments.get(1));
         var table = assertInstanceOf(Tbl.class, XmlUtils.unwrap(payments.get(2)));
         assertEquals(3, table.getContent().size());
         assertEquals(List.of("Étape", "Montant"), rowTexts(table, 0));
@@ -236,6 +283,18 @@ class ContractRoundTripTest {
         assertEquals(List.of("Joindre la facture.", "Indiquer la référence."), blockTexts(bullets));
         assertList(reopened.getMainDocumentPart(), bullets, NumberFormat.BULLET);
         assertImage(reopened, payments.get(5), png);
+    }
+
+    private static void assertPlainRemainder(P paragraph) {
+        var runs = paragraph.getContent();
+        assertTrue(runs.size() > 1);
+        for (Object item : runs.subList(1, runs.size())) {
+            var run = assertInstanceOf(R.class, XmlUtils.unwrap(item));
+            var properties = run.getRPr();
+            if (properties == null) continue;
+            assertFalse(properties.getB() != null && properties.getB().isVal(), () -> TextUtils.getText(run));
+            assertFalse(properties.getI() != null && properties.getI().isVal(), () -> TextUtils.getText(run));
+        }
     }
 
     private static List<String> blockTexts(List<Object> blocks) {
@@ -256,14 +315,22 @@ class ContractRoundTripTest {
             assertEquals(BigInteger.ZERO, properties.getIlvl().getVal());
         }
         assertTrue(id.signum() > 0, "numId 0 suppresses numbering");
-        var instances = numbering.getNum().stream().filter(n -> id.equals(n.getNumId())).toList();
-        assertEquals(1, instances.size(), "numId " + id);
-        var abstractId = instances.get(0).getAbstractNumId().getVal();
-        var definitions = numbering.getAbstractNum().stream()
-                .filter(n -> abstractId.equals(n.getAbstractNumId())).toList();
-        assertEquals(1, definitions.size(), "abstractNumId " + abstractId);
-        var levels = definitions.get(0).getLvl().stream().filter(l -> BigInteger.ZERO.equals(l.getIlvl())).toList();
+        var abstractId = numberingInstance(numbering, id).getAbstractNumId().getVal();
+        var definition = abstractDefinition(numbering, abstractId);
+        var levels = definition.getLvl().stream().filter(l -> BigInteger.ZERO.equals(l.getIlvl())).toList();
         assertEquals(1, levels.size(), "level 0 for abstractNumId " + abstractId);
         assertEquals(format, levels.get(0).getNumFmt().getVal());
+    }
+
+    private static Numbering.Num numberingInstance(Numbering numbering, BigInteger id) {
+        var instances = numbering.getNum().stream().filter(n -> id.equals(n.getNumId())).toList();
+        assertEquals(1, instances.size(), "numId " + id);
+        return instances.get(0);
+    }
+
+    private static Numbering.AbstractNum abstractDefinition(Numbering numbering, BigInteger id) {
+        var definitions = numbering.getAbstractNum().stream().filter(n -> id.equals(n.getAbstractNumId())).toList();
+        assertEquals(1, definitions.size(), "abstractNumId " + id);
+        return definitions.get(0);
     }
 }

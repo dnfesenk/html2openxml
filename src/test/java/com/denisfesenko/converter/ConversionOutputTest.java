@@ -24,9 +24,6 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Node;
 import org.junit.jupiter.api.Test;
 
-import javax.imageio.ImageIO;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.util.AbstractList;
 import java.util.Base64;
@@ -363,9 +360,8 @@ class ConversionOutputTest {
         var before = main.getContent().get(0);
         var after = RunUtils.getCurrentParagraph(target);
         var originalXml = XmlUtils.marshaltoString(body);
-        var png = new ByteArrayOutputStream();
-        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", png);
-        String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray()) + "'>";
+        var png = smallPng();
+        String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(png) + "'>";
         var blocks = converter.convertFragment(fragment("middle")
                 + "<table><tr><td><p>outer</p><table><tr><td>" + image + "</td></tr></table></td></tr></table>", target);
 
@@ -390,7 +386,7 @@ class ConversionOutputTest {
         assertEquals("outer", TextUtils.getText(outer.get(0)));
         var inner = onlyCell(outer.get(1));
         assertEquals(1, inner.size());
-        assertImage(reopened, inner.get(0), png.toByteArray());
+        assertImage(reopened, inner.get(0), png);
         assertTrue(assertInstanceOf(P.class, outer.get(2)).getContent().isEmpty());
         assertEquals("after", TextUtils.getText(assertInstanceOf(P.class, content.get(5))));
     }
@@ -406,9 +402,8 @@ class ConversionOutputTest {
     @Test
     void cellResourcesResolveInTheSavedDocument() throws Exception {
         var target = converter.convert("<ol><li>prefix</li></ol>");
-        var png = new ByteArrayOutputStream();
-        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", png);
-        String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray()) + "'>";
+        var png = smallPng();
+        String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(png) + "'>";
         converter.convert("<table><tr><td><p>cell</p>" + headingAndNumberedLink("cell")
                 + "</td><td>" + image + "</td></tr></table>", target);
 
@@ -421,22 +416,21 @@ class ConversionOutputTest {
         var first = (Tc) XmlUtils.unwrap(row.getContent().get(0));
         assertNotEquals(prefix.getPPr().getNumPr().getNumId().getVal(), assertFragment(first.getContent(), "cell", main));
         var second = (Tc) XmlUtils.unwrap(row.getContent().get(1));
-        assertImage(reopened, second.getContent().get(0), png.toByteArray());
+        assertImage(reopened, second.getContent().get(0), png);
     }
 
     @Test
     void imageAndFinishedTableUseTheEnclosingOutputAcrossCellConversion() throws Exception {
         var target = converter.convert("prefix");
-        var bytes = new ByteArrayOutputStream();
-        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", bytes);
-        String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "'>";
+        var png = smallPng();
+        String image = "<img src='data:image/png;base64," + Base64.getEncoder().encodeToString(png) + "'>";
         var blocks = converter.renderBlocks(image + "<table><tr><td>cell</td></tr></table>after", target);
 
         assertEquals(3, blocks.size());
         var run = (R) ((P) blocks.get(0)).getContent().get(0);
         var drawing = (Drawing) run.getContent().get(0);
         var inline = (Inline) drawing.getAnchorOrInline().get(0);
-        assertArrayEquals(bytes.toByteArray(), BinaryPartAbstractImage.getImage(target, inline.getGraphic()));
+        assertArrayEquals(png, BinaryPartAbstractImage.getImage(target, inline.getGraphic()));
         assertEquals("cell", TextUtils.getText(assertInstanceOf(Tbl.class, blocks.get(1))));
         assertEquals("after", TextUtils.getText(blocks.get(2)));
         assertEquals(1, target.getMainDocumentPart().getContent().size());
