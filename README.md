@@ -15,6 +15,7 @@ to create Word documents.
 - [Installation](#installation)
 - [Usage](#usage)
 - [Inserting HTML fragments](#inserting-html-fragments)
+- [Filling a Word contract template (unreleased)](examples/contract/)
 - [Inline CSS](#inline-css)
 - [Attribute Validation](#attribute-validation)
 - [Supported HTML Elements](#supported-html-elements)
@@ -30,7 +31,7 @@ The library runs on **Java 11 or later** and is available from
 [Maven Central](https://central.sonatype.com/artifact/com.denisfesenko/html2openxml).
 
 [CI](CONTRIBUTING.md#continuous-integration) uses `javac --release 11` to compile the
-Usage and fragment examples against the JAR built from the current source. It runs
+Usage, fragment and contract examples against the JAR built from the current source. It runs
 them with `java` on Java 11, 17, and 25 without using the [Maven or Gradle launch commands](#usage).
 
 The snippets assume a Java project. For Java 11, set
@@ -191,6 +192,10 @@ can escape or replace cell text repeatedly. See
 for the temporary body and document metadata rules.
 
 ### Replacing a Word content control
+
+[Run the contract example](examples/contract/) to fill two controls with numbered
+clauses and a payment table. It includes a template generator, local HTML files
+and instructions for creating the controls in Word.
 
 The **unreleased** `replaceContentControl(document, tag, html)` method fills one
 Rich Text Content Control directly in the main document body. Use the **Tag** field

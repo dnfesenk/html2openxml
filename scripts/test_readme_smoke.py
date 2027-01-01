@@ -12,9 +12,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-from readme_smoke import (build_directory, check_bytecode, check_docx, check_fragment_docx, check_installation,
-                          check_java, expected_java, fenced_blocks, fragment_source, main, release_version,
-                          runtime_jars, usage_source)
+from readme_smoke import (build_directory, check_bytecode, check_contract_classpath, check_docx, check_fragment_docx,
+                          check_installation, check_java, expected_java, fenced_blocks, fragment_source, main,
+                          release_version, run_contract, runtime_jars, usage_source)
 
 
 CHANGELOG = """## 2.11.0 — Unreleased
@@ -46,13 +46,19 @@ dependencies {
 
 
 @contextmanager
-def smoke_project(build=""):
+def smoke_project(build="", contract_jar="target/lib-2.10.0.jar"):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         (root / "README.md").write_text(
             README + "```java\npublic class Main {}\n```\n"
             "## Inserting HTML fragments\n```java\nvar example = 1;\n```\n", encoding="utf-8")
         (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+        contract = root / "examples/contract"
+        contract.mkdir(parents=True)
+        (contract / "README.md").write_text(
+            '## Build and run\n\n```sh\n'
+            f'classpath="target/contract:{contract_jar}:$(cat target/runtime-classpath.txt)"\n```\n',
+            encoding="utf-8")
         (root / "pom.xml").write_text(
             "<project><groupId>example</groupId><artifactId>lib</artifactId>"
             f"<version>2.10.0</version>{build}</project>", encoding="utf-8")
@@ -718,6 +724,63 @@ class DocxTest(unittest.TestCase):
 
 
 class ArtifactTest(unittest.TestCase):
+    def test_contract_readme_errors_identify_the_file_and_required_markup(self):
+        with smoke_project() as root:
+            readme = root / "examples/contract/README.md"
+            valid = readme.read_text(encoding="utf-8")
+            for text, message in (
+                    (valid + "<details>\n", "line 6: raw HTML"),
+                    (valid.replace("Build and run", "Run"), "## Build and run section not found"),
+                    (valid.replace("```sh", "```bash"), "classpath=.*sh fence"),
+                    (valid.replace("classpath=", "  classpath="), "unindented classpath=")):
+                with self.subTest(text=text):
+                    readme.write_text(text, encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, rf"^examples/contract/README\.md.*{message}"):
+                        check_contract_classpath(root, root / "target/lib-2.10.0.jar")
+
+    @patch.dict(os.environ, clear=True)
+    def test_contract_classpath_tracks_local_snapshot_instead_of_published_release(self):
+        with smoke_project() as root:
+            pom = root / "pom.xml"
+            pom.write_text(pom.read_text().replace("2.10.0", "2.11.0-SNAPSHOT"), encoding="utf-8")
+            target = root / "target"
+            target.mkdir()
+            (target / "lib-2.11.0-SNAPSHOT.jar").write_bytes(
+                archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
+            (target / "runtime-classpath.txt").touch()
+            with self.assertRaisesRegex(RuntimeError, "examples/contract/README.md.*lib-2.11.0-SNAPSHOT.jar"):
+                main()
+
+    @patch("readme_smoke.subprocess.run")
+    def test_contract_preserves_template_and_keeps_failed_output(self, run):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            diagnostic = work / "failed.docx"
+            template = work / "template.docx"
+            output = work / "contract.docx"
+            original = archive(DOCX).getvalue()
+
+            def generate(command, **kwargs):
+                if command[-2] == "CreateTemplate":
+                    template.write_bytes(original)
+                elif command[-2] == "FillContract":
+                    output.write_bytes(archive(docx_with_styles()).getvalue())
+                    if overwrite:
+                        template.write_bytes(b"overwritten")
+                elif command[-2] == "CheckContract":
+                    raise subprocess.CalledProcessError(1, command)
+
+            run.side_effect = generate
+            overwrite = True
+            with self.assertRaisesRegex(RuntimeError, "modified template"):
+                run_contract(work, work, ["java"], diagnostic)
+            self.assertEqual(b"overwritten", diagnostic.read_bytes())
+            diagnostic.unlink()
+            overwrite = False
+            with self.assertRaises(subprocess.CalledProcessError):
+                run_contract(work, work, ["java"], diagnostic)
+            self.assertEqual(output.read_bytes(), diagnostic.read_bytes())
+
     def test_class_headers(self):
         header = bytes.fromhex("cafebabe00000037")
         check_bytecode(archive({"A.class": header, "module-info.class": header,
@@ -844,7 +907,7 @@ class ArtifactTest(unittest.TestCase):
     @patch("readme_smoke.subprocess.run")
     def test_only_keep_current_failed_docx_in_reported_directory(self, run, _check_java):
         build = "<build><directory>out/my build</directory><finalName>custom</finalName></build>"
-        with smoke_project(build) as root, patch("sys.stdout", new_callable=StringIO) as stdout:
+        with smoke_project(build, "out/my build/custom.jar") as root, patch("sys.stdout", new_callable=StringIO) as stdout:
             directory = root / "out/my build"
             directory.mkdir(parents=True)
             diagnostic = directory / "failed-readme-output.docx"
@@ -1204,12 +1267,20 @@ class JavaVersionTest(unittest.TestCase):
             library = target / "lib-2.10.0.jar"
             library.write_bytes(archive({"A.class": bytes.fromhex("cafebabe00000037")}).getvalue())
             diagnostic = target / "failed-readme-output.docx"
+
+            def execute(command, **kwargs):
+                if command[-1] == "-version":
+                    banner = 'openjdk version "11"' if command[0] == "java" else "javac 11"
+                    return subprocess.CompletedProcess(command, 0, banner)
+                if command[-2] in ("CreateTemplate", "FillContract"):
+                    filename = "template.docx" if command[-2] == "CreateTemplate" else "contract.docx"
+                    (Path(command[-1]) / filename).write_bytes(archive(DOCX).getvalue())
+
+            run.side_effect = execute
             for env, unchecked in (({}, True), ({"EXPECTED_JAVA": " "}, True), ({"EXPECTED_JAVA": " 11 "}, False)):
                 run.reset_mock()
                 docx.reset_mock()
                 fragment_docx.reset_mock()
-                run.side_effect = [subprocess.CompletedProcess([], 0, 'openjdk version "11"'),
-                                   subprocess.CompletedProcess([], 0, "javac 11"), None, None, None]
                 with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
                     diagnostic.touch()
                     with patch("sys.stderr", StringIO()) as warnings:
@@ -1221,10 +1292,14 @@ class JavaVersionTest(unittest.TestCase):
                     self.assertEqual("with-fragment.docx", fragment_docx.call_args.args[0].name)
                     commands = [call.args[0] for call in run.call_args_list]
                     self.assertEqual([["java", "-version"], ["javac", "-version"]], commands[:2])
-                    compile_cmd, run_cmd, fragment_cmd = commands[2:]
-                    self.assertEqual(["Main.java", "FragmentExample.java"], [Path(p).name for p in compile_cmd[-2:]])
+                    compile_cmd, run_cmd, fragment_cmd, *contract_cmds = commands[2:]
+                    self.assertEqual(["Main.java", "FragmentExample.java", "CreateTemplate.java",
+                                      "FillContract.java", "CheckContract.java"],
+                                     [Path(p).name for p in compile_cmd[-5:]])
                     self.assertEqual(("Main", "FragmentExample"), (run_cmd[-1], fragment_cmd[-1]))
-                    for command in (compile_cmd, run_cmd, fragment_cmd):
+                    self.assertEqual(["CreateTemplate", "FillContract", "CheckContract"],
+                                     [command[-2] for command in contract_cmds])
+                    for command in commands[2:]:
                         classpath = command[command.index("-cp") + 1].split(os.pathsep)
                         self.assertEqual([str(library), str(dependency)], classpath[-2:])
                     summary = self.stdout.getvalue().splitlines()[-1]

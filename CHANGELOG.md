@@ -4,6 +4,9 @@
 
 ### Added
 
+- A [runnable Java 11 contract example](examples/contract/) generates a Word
+  template and fills two tagged controls from local HTML. The README smoke check
+  reopens the saved agreement and verifies the replacements and template layout.
 - `HtmlToOpenXMLConverter.replaceContentControl(document, tag, html)` replaces the
   contents of one top-level rich text control in the main document body by its
   exact Word tag. If rendering fails, the control retains its original content.

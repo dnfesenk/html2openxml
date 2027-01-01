@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify installation coordinates, Java 11 bytecode and DOCX output from both README examples."""
+"""Verify installation coordinates, Java 11 bytecode and DOCX output from the README examples."""
 
 import argparse
 import os
@@ -30,6 +30,8 @@ DIAGNOSTIC = "failed-readme-output.docx"
 
 # Relationship type -> content type and XML root for the example's supporting parts.
 RELATED_PARTS = {
+    OFFICE_REL + "header": (OFFICE_TYPE + "wordprocessingml.header+xml", W + "hdr"),
+    OFFICE_REL + "footer": (OFFICE_TYPE + "wordprocessingml.footer+xml", W + "ftr"),
     OFFICE_REL + "styles": (OFFICE_TYPE + "wordprocessingml.styles+xml", W + "styles"),
     OFFICE_REL + "settings": (OFFICE_TYPE + "wordprocessingml.settings+xml", W + "settings"),
     OFFICE_REL + "numbering": (OFFICE_TYPE + "wordprocessingml.numbering+xml", W + "numbering"),
@@ -63,13 +65,12 @@ def starts_html_block(line, paragraph_start):
     return paragraph_start and re.fullmatch(tag, line) is not None
 
 
-def markdown_blocks(text, *, other_headings=False):
+def markdown_blocks(text, *, document, other_headings=False):
     """Yield visible headings and fenced examples, preserving comments inside code."""
     fence = None
     comment = False
     html_block = False
     list_indents = [0]
-    document = "CHANGELOG.md" if other_headings else "README.md"
     # Only check for single-line setext headings at the start of a paragraph.
     paragraph_start = True
     underline = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
@@ -175,11 +176,11 @@ def markdown_blocks(text, *, other_headings=False):
         raise RuntimeError(f"{comment_location}: Unclosed HTML comment")
 
 
-def fenced_blocks(readme, heading):
+def fenced_blocks(readme, heading, *, document="README.md"):
     """Validate the whole README, collecting examples only from the first matching section."""
     active = False
     result = None
-    for kind, label, content in markdown_blocks(readme):
+    for kind, label, content in markdown_blocks(readme, document=document):
         if kind == "heading":
             active = result is None and label == "##" and content == heading
             if active:
@@ -187,7 +188,7 @@ def fenced_blocks(readme, heading):
         elif active:
             result.append((label, content))
     if result is None:
-        raise RuntimeError(f"README {heading} section not found")
+        raise RuntimeError(f"{document}: ## {heading} section not found")
     return result
 
 
@@ -198,7 +199,7 @@ def release_version(changelog, version, tag_date=None):
     previous = None
     seen_standalone = False
     today = datetime.now(timezone.utc).date()
-    for kind, level, title in markdown_blocks(changelog, other_headings=True):
+    for kind, level, title in markdown_blocks(changelog, document="CHANGELOG.md", other_headings=True):
         if kind != "heading":
             continue
         match = re.fullmatch(pattern, title)
@@ -601,6 +602,46 @@ def build_directory(root, pom):
     return Path(os.path.normpath(root / build))
 
 
+def check_contract_classpath(root, jar):
+    document = "examples/contract/README.md"
+    readme = (root / document).read_text(encoding="utf-8")
+    blocks = fenced_blocks(readme, "Build and run", document=document)
+    assignments = [line for lang, code in blocks if lang == "sh"
+                   for line in code.splitlines() if line.startswith("classpath=")]
+    if len(assignments) != 1:
+        raise RuntimeError(f"{document}: Expected exactly one unindented classpath= line "
+                           "in an sh fence under ## Build and run")
+    local_jar = Path(os.path.relpath(jar, root)).as_posix()
+    expected = f'classpath="target/contract:{local_jar}:$(cat target/runtime-classpath.txt)"'
+    if assignments[0] != expected:
+        raise RuntimeError(f"{document}: Expected this exact line under ## Build and run: {expected}")
+
+
+def run_contract(root, work, java_command, diagnostic):
+    template = work / "template.docx"
+    output = work / "contract.docx"
+    original = None
+
+    def run(entry):
+        subprocess.run([*java_command, entry, str(work)], cwd=root, check=True, timeout=300)
+
+    try:
+        run("CreateTemplate")
+        read_document(template)
+        original = template.read_bytes()
+        run("FillContract")
+        if template.read_bytes() != original:
+            raise RuntimeError("FillContract modified template.docx")
+        read_document(output)
+        run("CheckContract")
+    except Exception:
+        if template.is_file() and (not output.is_file() or template.read_bytes() != original):
+            shutil.copyfile(template, diagnostic)
+        elif output.is_file():
+            shutil.copyfile(output, diagnostic)
+        raise
+
+
 def main(show_build_directory=False):
     root = Path(__file__).resolve().parent.parent
     if not show_build_directory:
@@ -634,6 +675,7 @@ def main(show_build_directory=False):
                        release_tag=os.environ.get("RELEASE_TAG"), tag_date=os.environ.get("RELEASE_TAG_DATE"))
 
     jars = runtime_jars(build / f"{name}.jar", build / "runtime-classpath.txt")
+    check_contract_classpath(root, jars[0])
 
     java_home = os.environ.get("JAVA_HOME")
     java = str(Path(java_home) / "bin" / "java") if java_home else "java"
@@ -647,23 +689,27 @@ def main(show_build_directory=False):
         source.write_text(example, encoding="utf-8")
         fragment_file = work_dir / "FragmentExample.java"
         fragment_file.write_text(fragment, encoding="utf-8")
+        contract = root / "examples" / "contract"
         subprocess.run([javac, "--release", "11", "-encoding", "UTF-8", "-cp", classpath,
-                        "-d", work, str(source), str(fragment_file)], check=True, timeout=300)
+                        "-d", work, str(source), str(fragment_file), str(contract / "CreateTemplate.java"),
+                        str(contract / "FillContract.java"), str(root / "scripts" / "CheckContract.java")],
+                       check=True, timeout=300)
+        java_command = [java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath))]
         for entry, filename, check in (("Main", "output.docx", check_docx),
                                        ("FragmentExample", "with-fragment.docx", check_fragment_docx)):
             output = work_dir / filename
             output.unlink(missing_ok=True)
             try:
-                subprocess.run([java, "-Djava.awt.headless=true", "-cp", os.pathsep.join((work, classpath)),
-                                entry], cwd=work, check=True, timeout=300)
+                subprocess.run([*java_command, entry], cwd=work, check=True, timeout=300)
                 check(output)
             except Exception:
                 if output.is_file():
                     shutil.copyfile(output, diagnostic)
                 raise
+        run_contract(root, work_dir, java_command, diagnostic)
     note = "" if expected else " (Java version unchecked)"
     print("PASS: installation coordinates and changelog, bytecode <= 55, "
-          f"Java 11 compilation and DOCX content for Usage and fragment insertion{note}")
+          f"Java 11 compilation and DOCX content for Usage, fragment insertion and contract replacement{note}")
 
 
 if __name__ == "__main__":

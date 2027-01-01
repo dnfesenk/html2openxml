@@ -85,6 +85,12 @@ try {
 - It compiles and runs the [fragment example](README.md#inserting-html-fragments)
   with the imports from Usage. It checks the DOCX package, the four paragraphs
   in order and the `Heading2` style on the inserted heading.
+- It checks the [contract example](examples/contract/) classpath against the local
+  JAR name from the POM, including any `-SNAPSHOT` suffix. It runs the example with
+  a temporary output directory and checks that the template file stays unchanged.
+  [CheckContract](scripts/CheckContract.java)
+  reopens both files with docx4j and checks the two controls, HTML content, list,
+  table, link and surrounding contract, including the header and footer.
 
 ## Continuous integration
 
@@ -105,7 +111,7 @@ For local checks, supply `RELEASE_TAG` and `RELEASE_TAG_DATE` together or leave 
 | Java 17 | JDK 17 | Full suite |
 | Java 25 | JDK 25 | Full suite |
 
-CI compiles both examples with `javac`. It does not exercise the Maven or Gradle launch commands.
+CI compiles all three examples with `javac`. It does not exercise the Maven or Gradle launch commands.
 If execution or DOCX validation fails after the example creates a file, look for
 `failed-readme-output.docx` in the job's test reports artifact. Each smoke run clears
 the default `target/` copy before reading the POM and the configured copy once its
@@ -116,11 +122,14 @@ starting with `${project.basedir}/` or `${basedir}/`. Avoid artifact glob charac
 
 ## README example conventions
 
-The smoke checker scans all of `README.md` and `CHANGELOG.md` for the same limited
-Markdown subset. It flags common unsupported forms, but it cannot detect every case.
+The smoke checker scans the full text of [README.md](README.md),
+[examples/contract/README.md](examples/contract/README.md) and [CHANGELOG.md](CHANGELOG.md)
+for the same limited Markdown subset. It flags common unsupported forms, but it
+cannot detect every case.
 
-- In the README, use top-level `## Installation`, `## Usage` and `## Inserting HTML fragments`
-  headings. The next `#` or `##` heading ends the section. Use `###` for subsections.
+- In the main README, use top-level `## Installation`, `## Usage` and `## Inserting HTML fragments`
+  headings. In the contract README, keep `## Build and run`. In both READMEs, the next
+  `#` or `##` heading ends the section. Use `###` for subsections.
   Setext headings (underlined with `=` or `-`) are unsupported. The checker only
   flags simple single-line titles.
 - Keep code blocks outside lists and block quotes. Open a fence with at least three
@@ -138,6 +147,14 @@ Markdown subset. It flags common unsupported forms, but it cannot detect every c
 Keep the first Java example under Usage in the default package with a public class
 named `Main`. The first Java block under Inserting HTML fragments runs inside a
 method that declares `throws Docx4JException` and must write `with-fragment.docx`.
+
+In the contract README, put exactly one unindented `classpath=` line in a fenced
+code block labeled `sh` under `## Build and run`. Use this exact form, replacing
+`X.Y.Z` with the local POM version, including any `-SNAPSHOT` suffix.
+
+```sh
+classpath="target/contract:target/html2openxml-X.Y.Z.jar:$(cat target/runtime-classpath.txt)"
+```
 
 Installation must contain exactly three fenced examples.
 
@@ -157,7 +174,7 @@ Use this form on maintenance branches where a higher version has already shipped
 A versioned heading like `## 2.4.0 — Unreleased` also works if it preserves descending
 order and precedes every dated release. Omit leading zeros and future dates.
 
-The README must use the highest dated version in the POM's `X.Y` series. The POM version
+The main README must use the highest dated version in the POM's `X.Y` series. The POM version
 must match it or be a newer `X.Y.Z-SNAPSHOT`. For a new series, the snapshot must follow
 the highest dated release overall and the README must use that release. Only when a newer
 major has shipped can a new minor use the highest lower release of the same major.
@@ -220,6 +237,9 @@ Use a POSIX shell at the repository root. Replace `X.Y.Z` and the JDK path below
 Stop on any failure. Wait until Maven Central serves the release before merging into `main`.
 
 1. On a release branch, set `pom.xml` and all three README dependencies to `X.Y.Z`.
+   Update the local JAR path in the [contract example](examples/contract/README.md)
+   to `target/html2openxml-X.Y.Z.jar`. When releasing the template API, update the
+   unreleased labels in both READMEs and the note about the published 2.3.0 JAR.
    **Before tagging**, commit these changes with the changelog heading `## X.Y.Z — YYYY-MM-DD`.
    Use the UTC calendar date on which you create the tag (`date -u +%Y-%m-%d`). The ordinary
    future-date check catches a local date ahead of UTC but misses stale or earlier dates.
@@ -311,6 +331,8 @@ Stop on any failure. Wait until Maven Central serves the release before merging 
    to confirm that the tagged commit is on `main`.
 7. Create a GitHub release from the existing tag with the corresponding changelog notes.
 8. In a follow-up change, set the POM to the next development version (`X.Y.Z-SNAPSHOT`).
+   Update the [contract example](examples/contract/README.md) classpath to use
+   `target/html2openxml-X.Y.Z-SNAPSHOT.jar` and rerun the smoke check after rebuilding.
    Leave the README dependencies at the published version.
 
 ### Abandoned tags
