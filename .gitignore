@@ -1,2 +1,12 @@
 /.idea/
 /target/
+
+# BMAD Method (local install)
+/.claude/skills/bmad*/
+/.claude/skills/bmod-*/
+/skills-lock.json
+/_bmad/
+/_bmad-output/
+
+# Codex (local config)
+/.codex/
