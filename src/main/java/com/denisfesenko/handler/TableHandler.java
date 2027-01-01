@@ -12,6 +12,7 @@ import org.docx4j.jaxb.McSourceBindings;
 import org.docx4j.model.table.TblFactory;
 import org.docx4j.openpackaging.packages.WordprocessingMLPackage;
 import org.docx4j.openpackaging.parts.relationships.Namespaces;
+import org.docx4j.wml.CTBackground;
 import org.docx4j.wml.ContentAccessor;
 import org.docx4j.wml.P;
 import org.docx4j.wml.Tbl;
@@ -403,8 +404,10 @@ public class TableHandler implements TagHandler {
             if (current != original) {
                 // XPath can rebuild the root. Carry successful metadata edits back without
                 // replacing the enclosing body or its section settings.
-                original.setBackground(current.getBackground());
-                if (original.getBackground() != null) original.getBackground().setParent(original);
+                if (!Objects.equals(backgroundXml(original.getBackground()), backgroundXml(current.getBackground()))) {
+                    original.setBackground(current.getBackground());
+                    if (original.getBackground() != null) original.getBackground().setParent(original);
+                }
                 original.setIgnorable(current.getIgnorable());
                 McSourceBindings.set(original, McSourceBindings.of(current));
             }
@@ -419,6 +422,15 @@ public class TableHandler implements TagHandler {
             // A refresh while the prefix was absent omitted any sections defined in it.
             layout.restoreAfterCallback();
         }
+    }
+
+    // JAXB rebuilds pictures as well as the background itself. Compare only the
+    // background XML so a read-only query leaves the caller's object attached.
+    private static String backgroundXml(CTBackground background) {
+        if (background == null) return null;
+        var document = RunUtils.getObjectFactory().createDocument();
+        document.setBackground(background);
+        return XmlUtils.marshaltoString(document);
     }
 
     private BigInteger getTableWidthFromStyle(String style) {

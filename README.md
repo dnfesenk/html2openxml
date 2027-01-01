@@ -579,8 +579,11 @@ or replacing them. This applies to all handlers in that link or item. These edit
 link boundaries, image formatting and list numbering. Inside a link, append to the current
 paragraph in place. Replacing it with a copy can include earlier text or hyperlinks in the new link.
 
-Within one handler, repeated queries with `refreshXmlFirst=false` can miss later edits. Calling
+Repeated queries with `refreshXmlFirst=false` can miss later edits. Calling
 `getJAXBNodesViaXPath` twice with `refreshXmlFirst=true` can throw a `NullPointerException` in JAXB.
+In a cell or fragment, these limitations apply within a single handler. When `convert`
+appends directly to the document outside a table, they also apply across handlers
+because the handlers share the same binder.
 To inspect the latest blocks, iterate over `wordMLPackage.getMainDocumentPart().getContent()` directly.
 
 ## Limitations

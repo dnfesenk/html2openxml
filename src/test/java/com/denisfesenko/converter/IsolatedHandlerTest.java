@@ -394,8 +394,9 @@ class IsolatedHandlerTest {
         queryParagraphs(target);
         var main = target.getMainDocumentPart();
         var root = main.getJaxbElement();
-        root.setBackground(RunUtils.getObjectFactory().createCTBackground());
-        root.getBackground().setColor("112233");
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        background.setColor("112233");
+        root.setBackground(background);
         root.setIgnorable("abc");
         McSourceBindings.set(root, Map.of("abc", "urn:abc"));
         var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
@@ -408,13 +409,56 @@ class IsolatedHandlerTest {
 
         custom.convert("<table><tr><td>cell<marker></marker></td></tr></table>", target);
         assertSame(root, main.getJaxbElement());
-        assertEquals("112233", root.getBackground().getColor());
+        assertSame(background, root.getBackground());
+        assertEquals("112233", background.getColor());
         assertEquals("abc", root.getIgnorable());
         assertEquals("urn:abc", savedDocumentRoot(target).lookupNamespaceURI("abc"));
         var sections = target.getDocumentModel().getSections();
         assertEquals(2, sections.size());
         assertEquals(BigInteger.valueOf(4000), sections.get(0).getSectPr().getPgSz().getW());
         assertEquals(BigInteger.valueOf(14000), sections.get(1).getSectPr().getPgSz().getW());
+    }
+
+    @Test
+    void subclassReadOnlyXPathKeepsLaterBackgroundEditsAcrossSaveAndReopen() throws Exception {
+        var target = converter.convert("prefix");
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        background.setColor("112233");
+        target.getMainDocumentPart().getJaxbElement().setBackground(background);
+        var custom = new HtmlToOpenXMLConverter(Map.of("marker", handler(IsolatedHandlerTest::queryParagraphs))) { };
+
+        custom.convert(MARKER_TABLE, target);
+        background.setColor("AABBCC");
+        var saved = new ByteArrayOutputStream();
+        target.save(saved);
+        var reopened = WordprocessingMLPackage.load(new ByteArrayInputStream(saved.toByteArray()));
+        assertEquals("AABBCC", reopened.getMainDocumentPart().getJaxbElement().getBackground().getColor());
+    }
+
+    @Test
+    void subclassXPathDistinguishesRebuiltPicturesFromPictureEdits() throws Exception {
+        var target = converter.convert("prefix");
+        var root = target.getMainDocumentPart().getJaxbElement();
+        var background = RunUtils.getObjectFactory().createCTBackground();
+        var vml = new org.docx4j.vml.ObjectFactory();
+        var picture = vml.createBackground(vml.createCTBackground());
+        picture.getValue().setFillcolor("#112233");
+        background.getAnyAndAny().add(picture);
+        root.setBackground(background);
+
+        new HtmlToOpenXMLConverter(Map.of("marker", handler(IsolatedHandlerTest::queryParagraphs))) { }
+                .convert(MARKER_TABLE, target);
+        assertSame(background, root.getBackground());
+
+        var edit = new HtmlToOpenXMLConverter(Map.of("marker", handler(pkg -> {
+            queryParagraphs(pkg);
+            var current = pkg.getMainDocumentPart().getJaxbElement().getBackground();
+            var element = XmlUtils.unwrap(current.getAnyAndAny().get(0));
+            ((org.docx4j.vml.CTBackground) element).setFillcolor("#445566");
+        }))) { };
+        edit.convert(MARKER_TABLE, target);
+        var updated = XmlUtils.unwrap(root.getBackground().getAnyAndAny().get(0));
+        assertEquals("#445566", ((org.docx4j.vml.CTBackground) updated).getFillcolor());
     }
 
     @Test
