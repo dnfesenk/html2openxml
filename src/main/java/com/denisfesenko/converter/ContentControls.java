@@ -5,12 +5,14 @@ import org.docx4j.TraversalUtil;
 import org.docx4j.XmlUtils;
 import org.docx4j.jaxb.McMode;
 import org.docx4j.openpackaging.parts.WordprocessingML.MainDocumentPart;
+import org.docx4j.openpackaging.parts.relationships.Namespaces;
 import org.docx4j.w14.CTSdtCheckbox;
 import org.docx4j.w15.CTSdtRepeatedSection;
 import org.docx4j.wml.CTBookmark;
 import org.docx4j.wml.CTDataBinding;
 import org.docx4j.wml.CTEmpty;
 import org.docx4j.wml.CTLock;
+import org.docx4j.wml.CTMarkup;
 import org.docx4j.wml.CTMarkupRange;
 import org.docx4j.wml.CTMoveBookmark;
 import org.docx4j.wml.CTMoveFromRangeEnd;
@@ -115,6 +117,10 @@ final class ContentControls {
         private final Ranges<String> permissions = new Ranges<>("permission range");
         private final Ranges<BigInteger> movesFrom = new Ranges<>("moveFromRange");
         private final Ranges<BigInteger> movesTo = new Ranges<>("moveToRange");
+        private final Ranges<BigInteger> customXmlIns = new Ranges<>("customXmlInsRange");
+        private final Ranges<BigInteger> customXmlDel = new Ranges<>("customXmlDelRange");
+        private final Ranges<BigInteger> customXmlMoveFrom = new Ranges<>("customXmlMoveFromRange");
+        private final Ranges<BigInteger> customXmlMoveTo = new Ranges<>("customXmlMoveToRange");
         private int fieldDepth;
 
         ContentCheck(String description) {
@@ -124,7 +130,8 @@ final class ContentControls {
         void validate(Object content) {
             visit(content);
             if (fieldDepth != 0) throw unmatched("field begin");
-            for (var ranges : List.of(bookmarks, comments, permissions, movesFrom, movesTo)) {
+            for (var ranges : List.of(bookmarks, comments, permissions, movesFrom, movesTo,
+                    customXmlIns, customXmlDel, customXmlMoveFrom, customXmlMoveTo)) {
                 ranges.checkClosed();
             }
         }
@@ -161,12 +168,30 @@ final class ContentControls {
                 permissions.start(((RangePermissionStart) value).getId(), null);
             } else if (value instanceof CTPerm) {
                 permissions.end(((CTPerm) value).getId());
+            } else if (item instanceof JAXBElement<?> && value instanceof CTMarkup) {
+                checkCustomXmlRange((JAXBElement<?>) item, ((CTMarkup) value).getId());
             }
 
-            // CallbackImpl unwraps children before visiting them, losing the move direction.
+            // CallbackImpl unwraps children, losing move directions and custom XML revision kinds.
             var children = TraversalUtil.getChildrenImpl(value, McMode.ALL);
             if (children != null) {
                 for (Object child : children) visit(child);
+            }
+        }
+
+        private void checkCustomXmlRange(JAXBElement<?> marker, BigInteger id) {
+            // All four starts share CTTrackChange (a CTMarkup subclass), and all ends share CTMarkup.
+            var name = marker.getName();
+            if (!Namespaces.NS_WORD12.equals(name.getNamespaceURI())) return;
+            switch (name.getLocalPart()) {
+                case "customXmlInsRangeStart": customXmlIns.start(id, null); break;
+                case "customXmlInsRangeEnd": customXmlIns.end(id); break;
+                case "customXmlDelRangeStart": customXmlDel.start(id, null); break;
+                case "customXmlDelRangeEnd": customXmlDel.end(id); break;
+                case "customXmlMoveFromRangeStart": customXmlMoveFrom.start(id, null); break;
+                case "customXmlMoveFromRangeEnd": customXmlMoveFrom.end(id); break;
+                case "customXmlMoveToRangeStart": customXmlMoveTo.start(id, null); break;
+                case "customXmlMoveToRangeEnd": customXmlMoveTo.end(id); break;
             }
         }
 

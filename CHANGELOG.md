@@ -23,6 +23,9 @@
 
 ### Fixed
 
+- `replaceContentControl` now rejects custom XML insertion, deletion and move
+  ranges that cross the target boundary. Replacing the control previously
+  left an unmatched revision marker in the saved document.
 - Tables and embedded images use docx4j's default page dimensions when the target
   lacks section settings, including when its main part has no document root yet.
   They respect a body section added after docx4j cached an empty section list and

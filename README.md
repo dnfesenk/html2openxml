@@ -211,8 +211,9 @@ data bindings and other control types. Prepare the template as follows.
   A `w:lock` without a value defaults to unlocked.
 - Keep section breaks outside the target. Keep complex fields intact, including
   their separators. Put both ends of each bookmark, comment range, permission
-  range or tracked move range inside the target or both outside. The converter
-  rejects section breaks and unmatched markers inside the target.
+  range, tracked move range or custom XML revision range inside the target or
+  both outside. The converter rejects section breaks and unmatched markers
+  inside the target before rendering HTML.
 - Replacement removes bookmarks inside the target. Keep bookmarks used by
   cross-references or internal links elsewhere in the document outside the
   target so those references continue to work.
